@@ -5,7 +5,7 @@ from core import (
     CERT_DIR, state, state_lock, cache_lock, ai_lock,
     global_qcache, dead_pairs, save_qcache, save_state, log, get_cert
 )
-from worker import ensure_manager_running
+from worker import ensure_manager_running, kick_queue
 
 app = Flask(__name__)
 ensure_manager_running()
@@ -37,6 +37,7 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 .btn{flex:1;padding:10px 8px;border:none;border-radius:8px;font-weight:700;font-size:13px;color:#fff;cursor:pointer;text-align:center;text-decoration:none;display:inline-block}
 .b-blue{background:#2563eb}.b-grn{background:#16a34a}.b-red{background:#dc2626}.b-teal{background:#0f766e}.b-slate{background:#475569}.b-purp{background:#7c3aed}.b-amb{background:#d97706}
 .chk{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;font-weight:500}.chk input{width:auto;margin:0}
+.kbadge{font-size:11.5px;font-weight:700;padding:3px 8px;border-radius:99px;background:#fee2e2;color:#991b1b}.kbadge.ok{background:#dcfce7;color:#166534}
 .acc{background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:10px;margin-bottom:8px}
 .acc.done{border-color:#22c55e;background:#f0fdf4}.acc.running{border-color:#3b82f6;background:#eff6ff}.acc.error{border-color:#ef4444;background:#fef2f2}
 .acc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
@@ -50,7 +51,7 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 #logs{margin-top:10px;background:#0f172a;color:#4ade80;padding:10px;border-radius:10px;font-family:monospace;font-size:11.5px;height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
 </style></head><body><div class="card">
 <div class="top"><h2>⚡ DL Bot Pro 24/7 (Always-On)</h2><span id="pill" class="pill">🟢 24/7 ON</span></div>
-<div class="banner">📖 100% ኖት + 1-POST ፈጣን Quiz + ሙሉ ቁልፍ ፍተሻ • ቦቱ እየሰራ እያለም አዲስ አካውንት መጨመርና ያለቀውን ማጥፋት ትችላለህ!</div>
+<div class="banner">📖 100% ኖት + 1-POST ፈጣን Quiz + ሙሉ ቁልፍ ፍተሻ • Refresh ቢደረግም API Keys እና አካውንቶች በጭራሽ አይጠፉም!</div>
 <div class="stats">
   <div class="st">🧠 መልሶች<b id="s-cc">0</b></div>
   <div class="st">⚡ እየሰሩ<b id="s-run">0</b></div>
@@ -79,9 +80,9 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 </div>
 
 <div class="sec">
-  <h3>⚙️ ቅንብር (API Keys እና ፍጥነት — አንዴ ብቻ Save አድርግ)</h3>
-  <label>API Keys (Cerebras / Groq / OpenRouter / Gemini):</label>
-  <textarea id="in-keys" rows="2" placeholder="csk-...&#10;gsk_...&#10;sk-or-...&#10;AIza..."></textarea>
+  <h3>⚙️ ቅንብር (API Keys እና ፍጥነት) <span id="kbadge" class="kbadge">🔑 0 Key</span></h3>
+  <label>API Keys (Groq <code>gsk_...</code> / OpenRouter <code>sk-or-...</code> / Gemini <code>AIza...</code>):</label>
+  <textarea id="in-keys" rows="2" placeholder="gsk_...&#10;sk-or-...&#10;AIza..."></textarea>
   <div class="row">
     <select id="in-conc" style="flex:1.2">
       <option value="2">2 ሰው በአንድ ጊዜ</option>
@@ -113,12 +114,14 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 <script>
 const $=id=>document.getElementById(id);
 const adSet=new Set(JSON.parse(localStorage.getItem('dlpro_autodl')||'[]'));
-let pausedNow=false, lA='', lC='', lL='', busy=false;
+let pausedNow=false, lA='', lC='', lL='', busy=false, syncedOnce=false;
 
 (function init(){
   const k=localStorage.getItem('dlpro_keys'); if(k) $('in-keys').value=k;
   const c=localStorage.getItem('dlpro_conc'); if(c) $('in-conc').value=c;
   const ad=localStorage.getItem('dlpro_ad'); if(ad!==null) $('autodl').checked=(ad==='1');
+  $('in-keys').addEventListener('input',()=>localStorage.setItem('dlpro_keys',$('in-keys').value));
+  $('in-conc').addEventListener('change',()=>localStorage.setItem('dlpro_conc',$('in-conc').value));
   $('autodl').onchange=e=>localStorage.setItem('dlpro_ad',e.target.checked?'1':'0');
 })();
 
@@ -176,6 +179,21 @@ async function poll(){
     $('pill').textContent=pausedNow?'⏸️ ቆሟል':'🟢 24/7 ON';
     $('btn-pause').textContent=pausedNow?'▶️ እንደገና ቀጥል':'⏸️ ለጊዜው አቁም';
     $('s-cc').textContent=d.cache_count||0;
+
+    const kb=$('kbadge');
+    kb.className='kbadge'+(d.api_keys_count>0?' ok':'');
+    kb.textContent=d.api_keys_count>0?`🔑 ${d.api_keys_count} Key ዝግጁ`:'🔑 0 Key (አስገባ!)';
+    if(!syncedOnce){
+      syncedOnce=true;
+      const localK=$('in-keys').value.trim();
+      if(d.api_keys_count===0 && localK){
+        saveCfg(true);
+      }else if(!localK && d.api_keys_text){
+        $('in-keys').value=d.api_keys_text;
+        localStorage.setItem('dlpro_keys',d.api_keys_text);
+      }
+    }
+
     const accs=d.accounts||[];
     $('s-run').textContent=accs.filter(a=>a.status==='running').length;
     $('s-done').textContent=accs.filter(a=>a.status==='done').length;
@@ -239,15 +257,20 @@ setInterval(poll,2500); poll();
 @app.route("/")
 def index():
     set_base_url(request)
+    ensure_manager_running()
+    kick_queue()
     return render_template_string(HTML)
 
 @app.route("/ping")
 def ping():
+    ensure_manager_running()
+    kick_queue()
     return jsonify({"ok": True, "status": "alive"}), 200
 
 @app.route("/config", methods=["POST"])
 def config():
     set_base_url(request)
+    ensure_manager_running()
     d = request.json or {}
     keys = [k.strip() for k in re.split(r"[\n,\s]+", d.get("api_keys", "")) if k.strip()]
     conc = max(1, min(5, int(d.get("concurrency") or 3)))
@@ -259,12 +282,14 @@ def config():
             state["api_keys"] = keys
         state["concurrency"] = conc
     save_state()
+    kick_queue()
     log(f"⚙️ ቅንብር ተቀምጧል ({len(state['api_keys'])} API Key • {conc} ሰዎች በአንድ ጊዜ)")
-    return jsonify({"ok": True, "message": "✅ ቅንብሩ ተቀምጧል!"})
+    return jsonify({"ok": True, "message": f"✅ ቅንብሩ ተቀምጧል ({len(state['api_keys'])} API Keys)!"})
 
 @app.route("/add_accounts", methods=["POST"])
 def add_accounts():
     set_base_url(request)
+    ensure_manager_running()
     d = request.json or {}
     added = 0
     with state_lock:
@@ -284,9 +309,10 @@ def add_accounts():
                 added += 1
         state["paused"] = False
     save_state()
+    kick_queue()
     if added:
         log(f"➕ {added} አዲስ አካውንት ወደ 24/7 ወረፋ ተጨምሯል!")
-        return jsonify({"ok": True, "message": f"✅ {added} አካውንት ተጨምሯል — ራሱ ወዲያው ይጀምራል!"})
+        return jsonify({"ok": True, "message": f"✅ {added} አካውንት ተጨምሯል — አሁኑኑ ይጀምራል!"})
     return jsonify({"ok": False, "message": "አካውንቱ ቀድሞ በስራ ላይ ነው ወይም ባዶ ነው!"})
 
 @app.route("/delete_account/<aid>", methods=["POST"])
@@ -297,11 +323,13 @@ def delete_account(aid):
                 a["cancel"] = True
         state["accounts"] = [a for a in state["accounts"] if a["id"] != aid]
     save_state()
+    kick_queue()
     log("🗑️ 1 አካውንት ተሰርዟል።")
     return jsonify({"ok": True})
 
 @app.route("/retry_account/<aid>", methods=["POST"])
 def retry_account(aid):
+    ensure_manager_running()
     with state_lock:
         for a in state["accounts"]:
             if a["id"] == aid:
@@ -311,6 +339,7 @@ def retry_account(aid):
                 a["step"] = "ዳግም ለመፈተሽ ወረፋ ላይ..."
         state["paused"] = False
     save_state()
+    kick_queue()
     return jsonify({"ok": True})
 
 @app.route("/clear_done", methods=["POST"])
@@ -325,6 +354,7 @@ def clear_done():
 
 @app.route("/pause", methods=["POST"])
 def pause():
+    ensure_manager_running()
     d = request.json or {}
     with state_lock:
         state["paused"] = bool(d.get("paused", True))
@@ -334,6 +364,8 @@ def pause():
                     a["status"] = "queued"
                     a["step"] = "ወረፋ ላይ..."
     save_state()
+    if not state["paused"]:
+        kick_queue()
     log("⏸️ ቦቱ ለጊዜው ቆሟል።" if state["paused"] else "▶️ ቦቱ እንደገና ቀጥሏል!")
     return jsonify({"ok": True})
 
@@ -406,6 +438,8 @@ def test_conn():
 
 @app.route("/status")
 def status():
+    ensure_manager_running()
+    kick_queue()
     with state_lock:
         with cache_lock:
             cc = len(global_qcache)
@@ -414,6 +448,7 @@ def status():
             "paused": state["paused"],
             "concurrency": state["concurrency"],
             "api_keys_count": len(state["api_keys"]),
+            "api_keys_text": "\n".join(state["api_keys"]),
             "accounts": safe_accs,
             "certs": state["certs"],
             "cache_count": cc,
