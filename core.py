@@ -2,7 +2,7 @@ import os, gc, re, time, uuid, json, difflib, threading
 from urllib.parse import urljoin
 import requests, urllib3
 from requests.adapters import HTTPAdapter
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag, Comment
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 try:
@@ -22,8 +22,8 @@ cache_lock = threading.Lock()
 ai_lock = threading.Lock()
 inflight_lock = threading.Lock()
 
-quiz_sem = threading.Semaphore(10)
-note_sem = threading.Semaphore(8)
+quiz_sem = threading.Semaphore(24)
+note_sem = threading.Semaphore(40)
 
 global_qcache = {}
 provisional_qcache = {}
@@ -40,16 +40,63 @@ PROVIDERS = {
 
 state = {
     "paused": False,
-    "concurrency": 3,
+    "concurrency": 5,
     "courses": "",
     "api_keys": [],
     "base_url": os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/"),
     "accounts": [],
     "certs": [],
-    "logs": ["🟢 DL Bot Pro v3 (24/7 ON) ዝግጁ ነው — Anti-Timeout + Fast Login + Live Logs!"]
+    "logs": ["🚀 DL Bot Pro v5 TurboModule (24/7 ON) ዝግጁ ነው — 3 My Courses + Module-by-Module + ቋሚ አካውንት!"]
 }
 
-BAD_NAMES = {
+RE_SPACES = re.compile(r"\s+")
+RE_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+RE_QUIZ_END = re.compile(r"\bquiz\b$")
+RE_DIGITS = re.compile(r"\d+")
+RE_WORDS = re.compile(r"[a-z0-9]+")
+RE_SAFE_FN = re.compile(r"[^a-zA-Z0-9_-]+")
+RE_SESSKEY_1 = re.compile(r'"sesskey"\s*:\s*"([^"]+)"')
+RE_SESSKEY_2 = re.compile(r"sesskey=([a-zA-Z0-9_-]+)")
+RE_COURSE_VIEW = re.compile(r"/course/view\.php\?id=(\d+)")
+RE_GRADE_USER = re.compile(r"/grade/report/user/index\.php\?id=(\d+)")
+RE_ID_PARAM = re.compile(r"id=(\d+)")
+RE_SECTION_NUM = re.compile(r"[?&]section=(\d+)")
+RE_SECTION_PHP = re.compile(r"/course/section\.php\?id=(\d+)")
+RE_PCT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+RE_NUM = re.compile(r"(\d+(?:\.\d+)?)")
+RE_COMPLETE_PHP = re.compile(r"complete\.php")
+RE_CERT_WORD = re.compile(r"certificate|certification|ሰርተፍኬት", re.I)
+RE_TODO_FAIL = re.compile(r"\bTo do\b|\bFailed\b", re.I)
+RE_DONE = re.compile(r"\bDone\b")
+RE_LOCK_PREFIX = re.compile(r"^(?:not available|restricted)", re.I)
+RE_PREREQ = re.compile(r"(?:score in|activity|complete)\s+([A-Za-z0-9][^.,;\n]+)", re.I)
+RE_PREREQ_TAIL = re.compile(r"\s*(?:show more|is marked complete).*$", re.I)
+RE_R01 = re.compile(r"\br[01]\b")
+RE_RIGHTANS = re.compile(r"^The correct answers?\s+(?:is|are)\s*:\s*", re.I)
+RE_REVIEW_LINK = re.compile(r"review\.php\?attempt=")
+RE_NAME_PREFIX = re.compile(r"^(?:picture|avatar|photo|profile(?:\s+picture)?)\s+of\s+", re.I)
+RE_NAME_GREET_STRIP = re.compile(r"^(?:hi|hello|welcome(?:\s+back)?)\s*,?\s*", re.I)
+RE_NAME_TAIL = re.compile(r"[!.,:;|–—]+$")
+RE_NAME_LETTERS = re.compile(r"[A-Za-z\u1200-\u137F]{2,}")
+RE_NAME_GREET = re.compile(r"^(?:welcome(?:\s+back)?|hi|hello)\s*,?\s+([A-Za-z\u1200-\u137F][A-Za-z\u1200-\u137F\s'\-\.]{1,50})", re.I)
+RE_JSON_NAMES = (
+    re.compile(r'"userfullname"\s*:\s*"([^"]{2,60})"', re.I),
+    re.compile(r'"fullname"\s*:\s*"([A-Za-z\u1200-\u137F]+\s+[A-Za-z\u1200-\u137F][^"]{0,50})"', re.I),
+    re.compile(r'data-fullname="([^"]{2,60})"', re.I),
+    re.compile(r'aria-label="(?:Avatar|Picture) of ([^"]{2,60})"', re.I),
+)
+
+BAD_TITLE_CLASSES = frozenset(("accesshide", "sr-only"))
+BAD_OPT_CLASSES = frozenset(("answernumber", "accesshide", "sr-only"))
+BAD_OPT_TAGS = frozenset(("i", "svg"))
+STOP_WORDS = frozenset(("quiz", "the", "and", "of"))
+REDIRECT_CODES = frozenset((301, 302, 303, 307, 308))
+CERT_URL_KEYS = ("/mod/customcert/", "/mod/certificate/", "/mod/simplecertificate/", "/mod/coursecertificate/", "/admin/tool/certificate/")
+CERT_MOD_CLASSES = ("modtype_customcert", "modtype_certificate", "modtype_simplecertificate", "modtype_coursecertificate")
+CERT_LINK_KEYS = ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", ".pdf")
+SKIP_NOTE_KEYS = ("/mod/label/", "/mod/quiz/", "/mod/feedback/")
+
+BAD_NAMES = frozenset((
     "user profile", "profile", "my profile", "public profile", "view profile", "edit profile",
     "dashboard", "my courses", "home", "site home", "log in", "login", "log out", "logout",
     "menu", "user menu", "notifications", "messages", "preferences", "grades", "calendar",
@@ -57,10 +104,31 @@ BAD_NAMES = {
     "user", "guest", "skip to main content", "navigation", "toggle", "close", "search",
     "my account", "account", "settings", "language", "accessibility", "digital amhara learning",
     "course overview", "recently accessed courses", "timeline", "online users"
-}
+))
 
 def make_soup(html):
     return BeautifulSoup(html, BS_PARSER)
+
+def _text_excluding(el, bad_tags=(), bad_classes=()):
+    parts = []
+    def _walk(node):
+        if isinstance(node, NavigableString):
+            if not isinstance(node, Comment):
+                t = str(node)
+                if t.strip():
+                    parts.append(t)
+            return
+        if isinstance(node, Tag):
+            if bad_tags and node.name in bad_tags:
+                return
+            if bad_classes:
+                cls = node.get("class")
+                if cls and any(c in bad_classes for c in cls):
+                    return
+            for ch in node.children:
+                _walk(ch)
+    _walk(el)
+    return RE_SPACES.sub(" ", " ".join(parts)).strip()
 
 def load_disk():
     global global_qcache
@@ -78,7 +146,7 @@ def load_disk():
                 s = json.load(f)
             state["certs"] = s.get("certs", [])
             state["api_keys"] = s.get("api_keys", [])
-            state["concurrency"] = int(s.get("concurrency", 3))
+            state["concurrency"] = int(s.get("concurrency", 5))
             state["courses"] = s.get("courses", "")
             accs = s.get("accounts", [])
             for a in accs:
@@ -97,7 +165,7 @@ def save_qcache():
         with cache_lock:
             snap = dict(global_qcache)
         with open(QCACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(snap, f, ensure_ascii=False)
+            json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
     except Exception:
         pass
 
@@ -113,7 +181,7 @@ def save_state():
                 "logs": state["logs"][-150:]
             }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(snap, f, ensure_ascii=False)
+            json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
     except Exception:
         pass
 
@@ -150,7 +218,7 @@ def upd_acc(acc_id, **kw):
                     )
                 break
 
-def make_session(pool=12, verify=False):
+def make_session(pool=32, verify=False):
     s = requests.Session()
     s.verify = verify
     ad = HTTPAdapter(pool_connections=pool, pool_maxsize=pool, max_retries=0)
@@ -166,24 +234,20 @@ def make_session(pool=12, verify=False):
 def sleep_acc(acc_id, sec):
     end = time.time() + sec
     while is_acc_alive(acc_id) and time.time() < end:
-        time.sleep(min(0.4, max(0.05, end - time.time())))
+        time.sleep(min(0.25, max(0.05, end - time.time())))
 
 def _short_err(e):
-    return f"{type(e).__name__}: {str(e)[:45]}"
+    return f"{type(e).__name__}: {str(e)[:40]}"
 
-def q_get(s, u, acc_id, to=45, user_sem=None, allow_redirects=True, tag="", retries=5):
+def q_get(s, u, acc_id, to=38, allow_redirects=True, tag="", retries=4):
     last_err = None
-    rto = max(to, 40)
-    cto = 25
+    cto = 16
+    rto = max(to, 30)
     for i in range(retries):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
         t0 = time.time()
         try:
-            if user_sem:
-                with user_sem:
-                    with quiz_sem:
-                        return s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
             with quiz_sem:
                 return s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
         except Exception as e:
@@ -191,25 +255,21 @@ def q_get(s, u, acc_id, to=45, user_sem=None, allow_redirects=True, tag="", retr
             if not is_acc_alive(acc_id):
                 raise
             if i < retries - 1:
-                ws = min(10.0, 2.0 * (i + 1))
-                lbl = f"[{tag}] " if tag else ""
-                log(f"⏳ {lbl}ኔትወርክ ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
+                ws = min(6.0, 1.0 * (i + 1))
+                if tag or i >= 1:
+                    log(f"⏳ {f'[{tag}] ' if tag else ''}ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
                 sleep_acc(acc_id, ws)
     raise last_err
 
-def q_post(s, u, acc_id, data=None, jd=None, to=48, user_sem=None, allow_redirects=True, tag="", retries=5):
+def q_post(s, u, acc_id, data=None, jd=None, to=44, allow_redirects=True, tag="", retries=4):
     last_err = None
-    rto = max(to, 42)
-    cto = 25
+    cto = 16
+    rto = max(to, 35)
     for i in range(retries):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
         t0 = time.time()
         try:
-            if user_sem:
-                with user_sem:
-                    with quiz_sem:
-                        return s.post(u, json=jd, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects) if jd is not None else s.post(u, data=data, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
             with quiz_sem:
                 return s.post(u, json=jd, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects) if jd is not None else s.post(u, data=data, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
         except Exception as e:
@@ -217,17 +277,17 @@ def q_post(s, u, acc_id, data=None, jd=None, to=48, user_sem=None, allow_redirec
             if not is_acc_alive(acc_id):
                 raise
             if i < retries - 1:
-                ws = min(10.0, 2.0 * (i + 1))
-                lbl = f"[{tag}] " if tag else ""
-                log(f"⏳ {lbl}POST ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
+                ws = min(6.0, 1.0 * (i + 1))
+                if tag or i >= 1:
+                    log(f"⏳ {f'[{tag}] ' if tag else ''}POST ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
                 sleep_acc(acc_id, ws)
     raise last_err
 
 def _valid_person_name(txt):
-    txt = re.sub(r"^(?:picture|avatar|photo|profile(?:\s+picture)?)\s+of\s+", "", (txt or ""), flags=re.I)
-    txt = re.sub(r"^(?:hi|hello|welcome(?:\s+back)?)\s*,?\s*", "", txt, flags=re.I)
-    txt = re.sub(r"[!.,:;|–—]+$", "", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
+    txt = RE_NAME_PREFIX.sub("", (txt or ""))
+    txt = RE_NAME_GREET_STRIP.sub("", txt)
+    txt = RE_NAME_TAIL.sub("", txt)
+    txt = RE_SPACES.sub(" ", txt).strip()
     if len(txt) < 2 or len(txt) > 60:
         return ""
     low = txt.lower()
@@ -235,24 +295,15 @@ def _valid_person_name(txt):
         return ""
     if any(b in low for b in ("user profile", "public profile", "edit profile", "log in", "log out", "digital amhara", "skip to", "user menu", "my course", "notification", "password", "preference", "course ", "@")):
         return ""
-    if not re.search(r"[A-Za-z\u1200-\u137F]{2,}", txt):
-        return ""
-    if re.fullmatch(r"[A-Z]{2}", txt):
+    if not RE_NAME_LETTERS.search(txt) or re.fullmatch(r"[A-Z]{2}", txt):
         return ""
     return txt
 
-def parse_name_from_html(html_text):
+def parse_name_from_html(html_text, soup=None):
     if not html_text:
         return ""
-    sp = make_soup(html_text)
-    for sel in (
-        ".usermenu .usertext",
-        ".userbutton .usertext",
-        "span.usertext",
-        "[data-region='usermenu'] .usertext",
-        ".logininfo a[href*='user/profile.php']",
-        ".usermenu a[href*='user/profile.php']",
-    ):
+    sp = soup if soup is not None else make_soup(html_text)
+    for sel in (".usermenu .usertext", ".userbutton .usertext", "span.usertext", "[data-region='usermenu'] .usertext", ".logininfo a[href*='user/profile.php']", ".usermenu a[href*='user/profile.php']"):
         for el in sp.select(sel):
             cand = _valid_person_name(el.get_text(" ", strip=True))
             if cand:
@@ -263,123 +314,147 @@ def parse_name_from_html(html_text):
                 cand = _valid_person_name(el.get(attr, ""))
                 if cand:
                     return cand
-    for el in sp.select("#page-header h1, .page-header-headings h1, h1.h2, h2.h3, h2"):
-        txt = el.get_text(" ", strip=True)
-        m = re.match(r"^(?:welcome(?:\s+back)?|hi|hello)\s*,?\s+([A-Za-z\u1200-\u137F][A-Za-z\u1200-\u137F\s'\-\.]{1,50})", txt, re.I)
+    for el in sp.select("#page-header h1, .page-header-headings h1, h1.h2, h2.h3, h1, h2"):
+        m = RE_NAME_GREET.match(el.get_text(" ", strip=True))
         if m:
             cand = _valid_person_name(m.group(1))
             if cand:
                 return cand
-    for pat in (
-        r'"userfullname"\s*:\s*"([^"]{2,60})"',
-        r'"fullname"\s*:\s*"([A-Za-z\u1200-\u137F]+\s+[A-Za-z\u1200-\u137F][^"]{0,50})"',
-        r'data-fullname="([^"]{2,60})"',
-        r'aria-label="(?:Avatar|Picture) of ([^"]{2,60})"',
-    ):
-        m = re.search(pat, html_text, re.I)
+    for pat in RE_JSON_NAMES:
+        m = pat.search(html_text)
         if m:
             cand = _valid_person_name(m.group(1))
             if cand:
                 return cand
     return ""
 
-def fetch_name_bg(s, acc_id, user, user_sem=None):
+def fetch_name_bg(s, acc_id, user):
     try:
-        er = q_get(s, "https://digitalamhara.et/dl/user/edit.php", acc_id, 40, user_sem=user_sem, retries=2)
+        er = q_get(s, "https://digitalamhara.et/dl/user/edit.php", acc_id, 28, retries=1)
         esp = make_soup(er.text)
-        fn_el = esp.find("input", {"name": "firstname"})
-        ln_el = esp.find("input", {"name": "lastname"})
+        fn_el, ln_el = esp.find("input", {"name": "firstname"}), esp.find("input", {"name": "lastname"})
         fn = ((fn_el.get("value") if fn_el else "") or "").strip()
         ln = ((ln_el.get("value") if ln_el else "") or "").strip()
         full = _valid_person_name(f"{fn} {ln}".strip())
         if full:
             upd_acc(acc_id, full_name=full)
-            log(f"👤 ስም ተገኘ: {full} ({user})")
             save_state()
             return full
     except Exception:
         pass
     try:
-        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 40, user_sem=user_sem, retries=1)
+        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 28, retries=1)
         psp = make_soup(pr.text)
         if psp.title and psp.title.string:
             cand = _valid_person_name(re.split(r"[:|–—]", psp.title.string)[0])
             if cand:
                 upd_acc(acc_id, full_name=cand)
-                log(f"👤 ስም ተገኘ: {cand} ({user})")
                 save_state()
                 return cand
     except Exception:
         pass
     return ""
 
-def moodle_login(s, acc_id, user, pw, user_sem=None):
+def moodle_login(s, acc_id, user, pw):
     lu = "https://digitalamhara.et/dl/login/index.php"
     su = user.split("@")[0]
-    t0 = time.time()
-    upd_acc(acc_id, step="Login 1/2: ገጽ እየከፈተ ነው...")
-    log(f"🔑 [{su}] Login 1/2: ገጽ እየከፈተ ነው...")
-    lr = q_get(s, lu, acc_id, to=45, user_sem=user_sem, tag=su)
+    upd_acc(acc_id, step="Login 1/2...")
+    lr = q_get(s, lu, acc_id, to=40, tag=su, retries=4)
     tk_el = make_soup(lr.text).find("input", {"name": "logintoken"})
     token = ((tk_el.get("value") if tk_el else "") or "")
 
-    upd_acc(acc_id, step="Login 2/2: Email/Password እየተላከ ነው...")
-    log(f"🔑 [{su}] Login 2/2: Password እየተላከ ({int(time.time()-t0)}s)...")
+    upd_acc(acc_id, step="Login 2/2...")
     pr = q_post(
         s, lu, acc_id,
         data={"anchor": "", "logintoken": token, "username": user, "password": pw},
-        to=50, user_sem=user_sem, allow_redirects=False, tag=su, retries=2
+        to=45, allow_redirects=False, tag=su, retries=2
     )
 
-    dash_html = ""
-    dash_url = "https://digitalamhara.et/dl/my/"
-
-    if pr.status_code in (301, 302, 303, 307, 308):
+    if pr.status_code in REDIRECT_CODES:
         loc = urljoin(lu, pr.headers.get("Location") or "")
         for _ in range(4):
             if "login/index.php" in loc and "testsession=" not in loc:
                 return False, "", "Email ወይም Password ተሳስቷል!"
             if "testsession=" in loc:
                 try:
-                    tr = q_get(s, loc, acc_id, to=45, user_sem=user_sem, allow_redirects=False, tag=su, retries=2)
-                    if tr.status_code in (301, 302, 303, 307, 308):
+                    tr = q_get(s, loc, acc_id, to=38, allow_redirects=False, tag=su, retries=2)
+                    if tr.status_code in REDIRECT_CODES:
                         loc = urljoin(loc, tr.headers.get("Location") or "")
                         continue
-                    dash_html = tr.text
-                    dash_url = tr.url
-                    break
+                    return True, tr.text, ""
                 except Exception:
                     return True, "", ""
-            dash_url = loc or dash_url
             break
-        if not dash_html and dash_url:
-            try:
-                dr = q_get(s, dash_url, acc_id, to=45, user_sem=user_sem, tag=su, retries=2)
-                if "login/index.php" in dr.url and "testsession=" not in dr.url:
-                    return False, "", "Email ወይም Password ተሳስቷል!"
-                dash_html = dr.text
-            except Exception as de:
-                log(f"⚠️ [{su}] Dashboard ዘገየ ({_short_err(de)}) — ቀጥታ ወደ ኮርሶቹ ያልፋል!")
-                dash_html = ""
-        return True, dash_html, ""
+        try:
+            dr = q_get(s, "https://digitalamhara.et/dl/my/courses.php", acc_id, to=36, tag=su, retries=2)
+            if "login/index.php" in dr.url and "testsession=" not in dr.url:
+                return False, "", "Email ወይም Password ተሳስቷል!"
+            return True, dr.text, ""
+        except Exception as de:
+            log(f"⚠️ [{su}] My Courses ዘገየ ({_short_err(de)}) — ቀጥታ 3ቱን ኮርሶች ገባ!")
+            return True, "", ""
 
     low = (pr.text or "").lower()
-    if "login/index.php" in pr.url and (
-        "invalid login" in low or "loginerrormessage" in low or 'name="logintoken"' in low
-    ):
+    if "login/index.php" in pr.url and ("invalid login" in low or "loginerrormessage" in low or 'name="logintoken"' in low):
         return False, "", "Email ወይም Password ተሳስቷል!"
     return True, pr.text, ""
+
+def find_my_3_courses(s, manual, sesskey, acc_id, initial_html="", soup=None):
+    if manual:
+        return [c.strip() for c in re.split(r"[\n,\s]+", manual) if c.strip()]
+
+    if sesskey:
+        try:
+            r = q_post(
+                s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_course_get_enrolled_courses_by_timeline_classification",
+                acc_id,
+                jd=[{"index": 0, "methodname": "core_course_get_enrolled_courses_by_timeline_classification", "args": {"offset": 0, "limit": 24, "classification": "all", "sort": "fullname"}}],
+                to=28, retries=2
+            )
+            ad = r.json()
+            if isinstance(ad, list) and ad and not ad[0].get("error"):
+                courses = ad[0].get("data", {}).get("courses", [])
+                items = []
+                for c in courses:
+                    cid = str(c.get("id", ""))
+                    if not cid or cid == "1":
+                        continue
+                    fn = (c.get("fullname") or c.get("shortname") or "").strip()
+                    url = f"https://digitalamhara.et/dl/course/view.php?id={cid}"
+                    prog = c.get("progress")
+                    items.append((int(cid) if cid.isdigit() else 999, fn, url, prog))
+                if items:
+                    dl = [x for x in items if "digital literacy" in x[1].lower() or re.search(r"\bcourse\s*[123]\b", x[1], re.I)]
+                    chosen = sorted(dl if dl else items, key=lambda x: (x[1].lower() if "course " in x[1].lower() else str(x[0])))
+                    return [{"url": x[2], "name": x[1], "progress": x[3]} for x in chosen[:3]]
+        except Exception:
+            pass
+
+    sp = soup if (soup is not None) else (make_soup(initial_html) if initial_html else None)
+    found, seen = [], set()
+    if sp is not None:
+        container = sp.select_one("#region-main, [data-region='courses-view'], .course-overview") or sp
+        for a in container.find_all("a", href=True):
+            m = RE_COURSE_VIEW.search(a["href"])
+            if m and m.group(1) != "1" and m.group(1) not in seen:
+                seen.add(m.group(1))
+                cid = m.group(1)
+                found.append({"url": f"https://digitalamhara.et/dl/course/view.php?id={cid}", "name": clean_title(a)[:45], "progress": None})
+    if not found:
+        return [
+            {"url": f"https://digitalamhara.et/dl/course/view.php?id={cid}", "name": f"Course {i}", "progress": None}
+            for i, cid in enumerate((2, 3, 4), 1)
+        ]
+    found.sort(key=lambda x: int(RE_ID_PARAM.search(x["url"]).group(1)))
+    return found[:3]
 
 def clean_title(el):
     if not el:
         return ""
-    c = make_soup(str(el))
-    for h in c.select(".accesshide, .sr-only"):
-        h.decompose()
-    return c.get_text(" ", strip=True)
+    return _text_excluding(el, bad_classes=BAD_TITLE_CLASSES)
 
 def norm_name(t):
-    return re.sub(r"[^a-z0-9]+", "", re.sub(r"\bquiz\b$", "", (t or "").lower()).strip())
+    return RE_NON_ALNUM.sub("", RE_QUIZ_END.sub("", (t or "").lower()).strip())
 
 def names_match(q_title, pre):
     a, b = norm_name(q_title), norm_name(pre)
@@ -387,40 +462,39 @@ def names_match(q_title, pre):
         return False
     if a == b or a in b or b in a:
         return True
-    na, nb = re.findall(r"\d+", a), re.findall(r"\d+", b)
+    na, nb = RE_DIGITS.findall(a), RE_DIGITS.findall(b)
     if na and nb and na != nb:
         return False
     if difflib.SequenceMatcher(None, a, b).ratio() >= 0.78:
         return True
-    ta = set(re.findall(r"[a-z0-9]+", (q_title or "").lower())) - {"quiz", "the", "and", "of"}
-    tb = set(re.findall(r"[a-z0-9]+", (pre or "").lower())) - {"quiz", "the", "and", "of"}
+    ta = set(RE_WORDS.findall((q_title or "").lower())) - STOP_WORDS
+    tb = set(RE_WORDS.findall((pre or "").lower())) - STOP_WORDS
     return bool(ta and tb and (ta.issubset(tb) or tb.issubset(ta)))
 
 def is_cert_url(u):
     u = (u or "").lower()
-    return any(k in u for k in ("/mod/customcert/", "/mod/certificate/", "/mod/simplecertificate/", "/mod/coursecertificate/", "/admin/tool/certificate/"))
+    return any(k in u for k in CERT_URL_KEYS)
 
 def is_cert_act(act, href, title, sec=""):
     if is_cert_url(href):
         return True
     cls = " ".join(act.get("class") or []).lower() if act else ""
-    if any(k in cls for k in ("modtype_customcert", "modtype_certificate", "modtype_simplecertificate", "modtype_coursecertificate")):
+    if any(k in cls for k in CERT_MOD_CLASSES):
         return True
-    return bool("/mod/" in (href or "") and "/mod/quiz/" not in (href or "") and re.search(r"certificate|certification|ሰርተፍኬት", f"{title} {sec}", re.I))
+    return bool("/mod/" in (href or "") and "/mod/quiz/" not in (href or "") and RE_CERT_WORD.search(f"{title} {sec}"))
 
 def is_pdf(r):
     return bool(r and r.status_code == 200 and ("application/pdf" in (r.headers.get("Content-Type") or "").lower() or r.content[:4] == b"%PDF"))
 
 def safe_fn(t):
-    return re.sub(r"[^a-zA-Z0-9_-]+", "_", (t or "cert")).strip("_")[:40] or "cert"
+    return RE_SAFE_FN.sub("_", (t or "cert")).strip("_")[:40] or "cert"
 
 def save_pdf_cert(acc_id, user, full_name, label, data):
     with state_lock:
         if any(c.get("acc_id") == acc_id and c.get("course") == label and c.get("is_pdf") for c in state["certs"]):
             return
     cid = uuid.uuid4().hex[:10]
-    owner = safe_fn(full_name or user.split("@")[0])
-    fn = f"{owner}_{safe_fn(label)}.pdf"
+    fn = f"{safe_fn(full_name or user.split('@')[0])}_{safe_fn(label)}.pdf"
     with open(os.path.join(CERT_DIR, f"{cid}_{fn}"), "wb") as f:
         f.write(data)
     with state_lock:
@@ -434,7 +508,7 @@ def save_pdf_cert(acc_id, user, full_name, label, data):
     log(f"🎓✅ [{full_name or user.split('@')[0]}] PDF ወርዷል ({label})!")
 
 def extract_sesskey(html):
-    m = re.search(r'"sesskey"\s*:\s*"([^"]+)"', html or "") or re.search(r"sesskey=([a-zA-Z0-9_-]+)", html or "")
+    m = RE_SESSKEY_1.search(html or "") or RE_SESSKEY_2.search(html or "")
     return m.group(1) if m else ""
 
 def form_data(form, inc_submit=True):
@@ -488,7 +562,7 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
             else:
                 earliest = min(pair_cooldown.get((c[3], c[4]), now) for c in cands)
         if not ready:
-            ws = max(2.0, min(15.0, earliest - now + 0.5))
+            ws = max(1.5, min(12.0, earliest - now + 0.5))
             log(f"⏳ የAPI ገደብ ሞልቷል — {int(ws)}s ጠብቆ ይቀጥላል...")
             sleep_acc(acc_id, ws)
             continue
@@ -496,20 +570,21 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
             if not is_acc_alive(acc_id):
                 return None
             try:
+                to_pair = (5, 10) if p in ("groq", "cerebras") else (8, 18)
                 if p != "gemini":
                     hdr = {"Authorization": f"Bearer {k}", "Content-Type": "application/json"}
                     if p == "openrouter":
                         hdr.update({"HTTP-Referer": "https://digitalamhara.et", "X-Title": "DL Bot Pro"})
                     r = ai_sess.post(
                         PROVIDERS[p][0], headers=hdr,
-                        json={"model": m, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 450},
-                        timeout=(10, 20)
+                        json={"model": m, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 550},
+                        timeout=to_pair
                     )
                 else:
                     r = ai_sess.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={k}",
-                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temp, "maxOutputTokens": 450}},
-                        timeout=(10, 20)
+                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temp, "maxOutputTokens": 550}},
+                        timeout=to_pair
                     )
                 if r.status_code in (401, 403):
                     with ai_lock:
@@ -522,13 +597,13 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                     continue
                 if r.status_code == 429:
                     ra = r.headers.get("Retry-After")
-                    cool = max(6.0, min(35.0, float(ra) if ra and ra.replace(".", "", 1).isdigit() else 14.0))
+                    cool = max(5.0, min(30.0, float(ra) if ra and ra.replace(".", "", 1).isdigit() else 12.0))
                     with ai_lock:
                         pair_cooldown[(k, m)] = time.time() + cool
                     continue
                 if r.status_code in (500, 502, 503):
                     with ai_lock:
-                        pair_cooldown[(k, m)] = time.time() + 25.0
+                        pair_cooldown[(k, m)] = time.time() + 20.0
                     continue
                 data = r.json()
                 if "error" in data:
@@ -539,88 +614,41 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                         elif "api key" in msg:
                             dead_pairs.add(("KEY", k))
                         else:
-                            pair_cooldown[(k, m)] = time.time() + 15.0
+                            pair_cooldown[(k, m)] = time.time() + 12.0
                     continue
-                if p != "gemini":
-                    ch = data.get("choices") or []
-                    txt = (ch[0].get("message", {}).get("content") or "").strip() if ch else ""
-                else:
-                    co = data.get("candidates") or []
-                    txt = (co[0]["content"]["parts"][0].get("text") or "").strip() if (co and co[0].get("content", {}).get("parts")) else ""
+                txt = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip() if p != "gemini" else ((data.get("candidates") or [{}])[0].get("content", {}).get("parts") or [{}])[0].get("text", "").strip()
                 if txt:
                     return txt
             except Exception:
                 with ai_lock:
-                    pair_cooldown[(k, m)] = time.time() + 15.0
+                    pair_cooldown[(k, m)] = time.time() + 10.0
     return None
 
-def find_courses(s, manual, sesskey, acc_id, initial_html="", user_sem=None):
-    if manual:
-        return [c.strip() for c in re.split(r"[\n,\s]+", manual) if c.strip()]
-    found, seen = [], set()
-    if initial_html:
-        for a in make_soup(initial_html).find_all("a", href=True):
-            m = re.search(r"/course/view\.php\?id=(\d+)", a["href"]) or re.search(r"/grade/report/user/index\.php\?id=(\d+)", a["href"])
-            if m and m.group(1) != "1" and m.group(1) not in seen:
-                seen.add(m.group(1))
-                found.append(f"https://digitalamhara.et/dl/course/view.php?id={m.group(1)}")
-    if len(found) >= 3:
-        found.sort(key=lambda u: int(re.search(r"id=(\d+)", u).group(1)))
-        return found
-    if sesskey:
-        try:
-            r = q_post(
-                s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_course_get_enrolled_courses_by_timeline_classification",
-                acc_id, jd=[{"index": 0, "methodname": "core_course_get_enrolled_courses_by_timeline_classification", "args": {"offset": 0, "limit": 24, "classification": "all", "sort": "fullname"}}],
-                to=35, user_sem=user_sem, retries=2
-            )
-            ad = r.json()
-            if isinstance(ad, list) and ad and not ad[0].get("error"):
-                for c in ad[0].get("data", {}).get("courses", []):
-                    cid = str(c.get("id", ""))
-                    if cid and cid != "1" and cid not in seen:
-                        seen.add(cid)
-                        found.append(f"https://digitalamhara.et/dl/course/view.php?id={cid}")
-        except Exception:
-            pass
-    if not found:
-        for pu in ("https://digitalamhara.et/dl/my/courses.php", "https://digitalamhara.et/dl/grade/report/overview/index.php"):
-            try:
-                for a in make_soup(q_get(s, pu, acc_id, to=38, user_sem=user_sem, retries=2).text).find_all("a", href=True):
-                    m = re.search(r"/course/view\.php\?id=(\d+)", a["href"]) or re.search(r"/grade/report/user/index\.php\?id=(\d+)", a["href"])
-                    if m and m.group(1) != "1" and m.group(1) not in seen:
-                        seen.add(m.group(1))
-                        found.append(f"https://digitalamhara.et/dl/course/view.php?id={m.group(1)}")
-                if found:
-                    break
-            except Exception:
-                pass
-    found.sort(key=lambda u: int(re.search(r"id=(\d+)", u).group(1)) if re.search(r"id=(\d+)", u) else 999)
-    return found
-
-def fetch_grades(s, curl, acc_id, user_sem=None):
+def fetch_grades(s, curl, acc_id):
     gmap, gq = {}, []
-    m = re.search(r"id=(\d+)", curl)
+    m = RE_ID_PARAM.search(curl)
     if not m:
         return gmap, gq
     try:
-        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, to=40, user_sem=user_sem, retries=3)
+        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, to=30, retries=2)
         seen = set()
         for tr in make_soup(r.text).select("table.user-grade tr, table tr"):
             lk = tr.select_one("a[href*='/mod/quiz/view.php']")
             if not lk:
                 continue
-            href, title, pct = urljoin(r.url, lk["href"]).split("#")[0], clean_title(lk)[:65], None
+            href = urljoin(r.url, lk["href"]).split("#")[0]
+            title = clean_title(lk)[:65]
+            pct = None
             pc = tr.select_one("td.column-percentage")
             if pc:
-                pm = re.search(r"(\d+(?:\.\d+)?)\s*%", pc.get_text(" ", strip=True))
+                pm = RE_PCT.search(pc.get_text(" ", strip=True))
                 if pm:
                     pct = float(pm.group(1))
             if pct is None:
                 gc_, rc_ = tr.select_one("td.column-grade"), tr.select_one("td.column-range")
                 if gc_ and rc_:
-                    gm = re.search(r"(\d+(?:\.\d+)?)", gc_.get_text(" ", strip=True))
-                    rm = re.findall(r"(\d+(?:\.\d+)?)", rc_.get_text(" ", strip=True))
+                    gm = RE_NUM.search(gc_.get_text(" ", strip=True))
+                    rm = RE_NUM.findall(rc_.get_text(" ", strip=True))
                     if gm and rm and float(rm[-1]) > 0:
                         pct = (float(gm.group(1)) / float(rm[-1])) * 100.0
             if pct is not None:
@@ -632,28 +660,28 @@ def fetch_grades(s, curl, acc_id, user_sem=None):
         pass
     return gmap, gq
 
-def mark_manual_done(s, act, sesskey, acc_id, user_sem=None):
-    btn = act.select_one("button[data-action='toggle-manual-completion']")
-    if not btn or not sesskey or "undo" in (btn.get("data-toggletype") or "").lower() or not btn.get("data-cmid"):
+def mark_manual_done_cmid(s, cmid, sesskey, acc_id):
+    if not cmid or not sesskey:
         return False
     try:
-        q_post(
-            s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_completion_update_activity_completion_status_manually",
-            acc_id, jd=[{"index": 0, "methodname": "core_completion_update_activity_completion_status_manually", "args": {"cmid": int(btn["data-cmid"]), "completed": True}}],
-            to=35, user_sem=user_sem, retries=2
-        )
+        with note_sem:
+            s.post(
+                f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_completion_update_activity_completion_status_manually",
+                json=[{"index": 0, "methodname": "core_completion_update_activity_completion_status_manually", "args": {"cmid": int(cmid), "completed": True}}],
+                timeout=(12, 24), verify=False
+            )
         return True
     except Exception:
         return False
 
-def do_feedback(s, url, acc_id, user_sem=None):
+def do_feedback(s, url, acc_id):
     try:
-        r = q_get(s, url, acc_id, to=38, user_sem=user_sem, retries=3)
-        lk = make_soup(r.text).find("a", href=re.compile(r"complete\.php"))
+        r = q_get(s, url, acc_id, to=28, retries=2)
+        lk = make_soup(r.text).find("a", href=RE_COMPLETE_PHP)
         if not lk:
             return
-        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, to=38, user_sem=user_sem, retries=3)
-        fm = make_soup(fr.text).find("form", action=re.compile(r"complete\.php"))
+        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, to=28, retries=2)
+        fm = make_soup(fr.text).find("form", action=RE_COMPLETE_PHP)
         if not fm:
             return
         d = form_data(fm, True)
@@ -672,30 +700,43 @@ def do_feedback(s, url, acc_id, user_sem=None):
                 opts = [o.get("value") for o in sel.find_all("option") if o.get("value") and o.get("value") != "0"]
                 if opts:
                     d[sel["name"]] = opts[-1]
-        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, to=40, user_sem=user_sem, retries=3)
+        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, to=30, retries=2)
     except Exception:
         pass
 
-def view_note_guaranteed(s, url, acc_id, user_sem=None):
+def _drain_keepalive(r):
+    ctype = (r.headers.get("Content-Type") or "").lower()
+    cl_raw = r.headers.get("Content-Length")
+    cl = int(cl_raw) if (cl_raw and cl_raw.isdigit()) else 0
+    if "text/html" in ctype or "text/plain" in ctype or "json" in ctype or (0 < cl <= 262144):
+        _ = r.content
+    else:
+        for _ch in r.iter_content(chunk_size=2048):
+            break
+
+def view_note_fast(s, url, acc_id, quiz_active=None):
     for attempt in range(3):
         if not is_acc_alive(acc_id):
             return False
+        if quiz_active is not None:
+            while quiz_active.is_set() and is_acc_alive(acc_id):
+                time.sleep(0.12)
+            if not is_acc_alive(acc_id):
+                return False
         try:
             if "/mod/book/" in url:
-                def _gb(u):
-                    if user_sem:
-                        with user_sem:
-                            with note_sem:
-                                return s.get(u, timeout=(20, 35), verify=False)
-                    with note_sem:
-                        return s.get(u, timeout=(20, 35), verify=False)
-                r = _gb(url)
+                with note_sem:
+                    r = s.get(url, timeout=(12, 26), verify=False, allow_redirects=True)
+                if "login/index.php" in r.url and "testsession=" not in r.url:
+                    return False
                 if r.status_code >= 400:
                     continue
                 vis = {r.url}
                 for _ in range(30):
                     if not is_acc_alive(acc_id):
                         break
+                    if quiz_active is not None and quiz_active.is_set():
+                        time.sleep(0.15)
                     nxt = make_soup(r.text).select_one("a.booknext, a[title*='Next']")
                     if not nxt or not nxt.get("href"):
                         break
@@ -703,39 +744,40 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     if nu in vis:
                         break
                     vis.add(nu)
-                    r = _gb(nu)
-                return True
-            def _gn():
-                with s.get(url, timeout=(20, 35), verify=False, stream=True) as r:
-                    if r.status_code >= 400:
-                        return False
-                    for _ch in r.iter_content(chunk_size=2048):
-                        break
-                    return True
-            if user_sem:
-                with user_sem:
                     with note_sem:
-                        if _gn():
-                            return True
-            else:
-                with note_sem:
-                    if _gn():
+                        r = s.get(nu, timeout=(12, 26), verify=False, allow_redirects=True)
+                return True
+
+            with note_sem:
+                with s.get(url, timeout=(12, 26), verify=False, allow_redirects=False, stream=True) as r:
+                    if r.status_code in REDIRECT_CODES:
+                        loc = (r.headers.get("Location") or "").lower()
+                        _ = r.content
+                        if "login/index.php" in loc and "testsession=" not in loc:
+                            return False
                         return True
+                    if r.status_code >= 400:
+                        cl4 = r.headers.get("Content-Length") or ""
+                        if cl4.isdigit() and int(cl4) < 65536:
+                            _ = r.content
+                        continue
+                    _drain_keepalive(r)
+                    return True
         except Exception:
-            sleep_acc(acc_id, 1.2 * (attempt + 1))
+            sleep_acc(acc_id, 0.7 * (attempt + 1))
     return False
 
-def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=None):
+def claim_cert(s, acc_id, user, full_name, label, curl, silent=False):
     if not silent:
-        log(f"🎓 [{full_name or user.split('@')[0]}] ሰርተፍኬት እየወረደ ነው ({label})...")
+        log(f"🎓 [{full_name or user.split('@')[0]}] ሰርተፍኬት እየወረደ ({label})...")
     try:
-        r = q_get(s, curl, acc_id, 42, user_sem=user_sem)
+        r = q_get(s, curl, acc_id, 35, retries=3)
         if is_pdf(r):
             save_pdf_cert(acc_id, user, full_name, label, r.content)
             return True
         sp = make_soup(r.text)
         if "/mod/customcert/view.php" in curl:
-            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 42, user_sem=user_sem)
+            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 35, retries=2)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
@@ -748,22 +790,22 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
                 continue
             if (fm.get("method") or "post").lower() == "get":
                 with quiz_sem:
-                    pr = s.get(act, params=fd, timeout=(20, 42), verify=False)
+                    pr = s.get(act, params=fd, timeout=(15, 35), verify=False)
             else:
-                pr = q_post(s, act, acc_id, data=fd, to=45, user_sem=user_sem)
+                pr = q_post(s, act, acc_id, data=fd, to=38, retries=2)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
         for a in sp.find_all("a", href=True):
-            if any(k in a["href"].lower() for k in ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 42, user_sem=user_sem)
+            if any(k in a["href"].lower() for k in CERT_LINK_KEYS):
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
         for tg in sp.find_all(["iframe", "object", "embed"]):
             src = tg.get("src") or tg.get("data")
             if src:
-                pr = q_get(s, urljoin(r.url, src), acc_id, 42, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, src), acc_id, 35, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
@@ -772,14 +814,14 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
             log(f"❌ [{full_name or user.split('@')[0]}] ሰርተፍኬት ስህተት: {e}")
     return False
 
-def check_my_certs(s, acc_id, user, full_name, user_sem=None):
+def check_my_certs(s, acc_id, user, full_name):
     try:
-        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 40, user_sem=user_sem, retries=2)
+        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 30, retries=2)
         if r.status_code != 200:
             return
         for i, a in enumerate(make_soup(r.text).find_all("a", href=True), 1):
             if any(k in a["href"].lower() for k in ("pluginfile.php", "view.php?code=", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 42, user_sem=user_sem, retries=2)
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, f"Certificate_{i}", pr.content)
     except Exception:
@@ -791,9 +833,9 @@ def is_done(act):
     c = act.select_one(".activity-information, .completion-info, .automatic-completion-conditions, [data-region='completion-info']")
     if c:
         ct = c.get_text(" ", strip=True)
-        if re.search(r"\bTo do\b|\bFailed\b", ct, re.I):
+        if RE_TODO_FAIL.search(ct):
             return False
-        if re.search(r"\bDone\b", ct):
+        if RE_DONE.search(ct):
             return True
     return bool(act.select_one("[data-toggletype='manual:undo']"))
 
@@ -804,12 +846,12 @@ def locked_prereqs_of(soup):
         if sts:
             for e in sts:
                 t = e.get_text(" ", strip=True)
-                if len(t) > 3 and not re.match(r"^(?:not available|restricted)", t, re.I):
+                if len(t) > 3 and not RE_LOCK_PREFIX.match(t):
                     out.append(t)
             return
         for it in (box.find_all("li") or [box]):
-            for m in re.finditer(r"(?:score in|activity|complete)\s+([A-Za-z0-9][^.,;\n]+)", it.get_text(" ", strip=True), re.I):
-                n = re.sub(r"\s*(?:show more|is marked complete).*$", "", m.group(1), flags=re.I).strip()
+            for m in RE_PREREQ.finditer(it.get_text(" ", strip=True)):
+                n = RE_PREREQ_TAIL.sub("", m.group(1)).strip()
                 if len(n) > 3:
                     out.append(n)
     acts = soup.select("li.activity, .activity-item")
@@ -832,12 +874,9 @@ def locked_prereqs_of(soup):
     return uniq
 
 def opt_label(el):
-    row = el.find_parent("div", class_=re.compile(r"\br[01]\b"))
+    row = el.find_parent("div", class_=RE_R01)
     if row:
-        c = make_soup(str(row))
-        for x in c.select(".answernumber, .accesshide, .sr-only, i, svg"):
-            x.decompose()
-        return c.get_text(" ", strip=True) or row.get_text(" ", strip=True)
+        return _text_excluding(row, bad_tags=BAD_OPT_TAGS, bad_classes=BAD_OPT_CLASSES) or row.get_text(" ", strip=True)
     if el.get("id"):
         rt = el.find_parent("div", class_="answer") or el.parent
         lb = rt.find("label", attrs={"for": el["id"]}) if rt else None
@@ -859,7 +898,7 @@ def learn_review(html, qmem):
             continue
         cls = set(q.get("class") or [])
         ra = q.select_one(".rightanswer")
-        rat = re.sub(r"^The correct answers?\s+(?:is|are)\s*:\s*", "", ra.get_text(" ", strip=True), flags=re.I).strip() if ra else ""
+        rat = RE_RIGHTANS.sub("", ra.get_text(" ", strip=True)).strip() if ra else ""
         chk = [x for x in (opt_label(i) for i in q.select(".answer input[type='radio'], .answer input[type='checkbox']") if i.has_attr("checked")) if x]
         with cache_lock:
             e = qmem.setdefault(qk, {"correct": [], "wrong": [], "rightanswer": ""})
@@ -881,15 +920,15 @@ def learn_review(html, qmem):
     if chg:
         save_qcache()
 
-def learn_from_view(s, html, base, qmem, acc_id, user_sem=None):
-    lks = make_soup(html).find_all("a", href=re.compile(r"review\.php\?attempt="))
+def learn_from_view(s, html, base, qmem, acc_id):
+    lks = make_soup(html).find_all("a", href=RE_REVIEW_LINK)
     if not lks:
         return
     u = urljoin(base, lks[-1]["href"])
     if "showall=" not in u:
         u += ("&showall=1" if "?" in u else "?showall=1")
     try:
-        learn_review(q_get(s, u, acc_id, 40, user_sem=user_sem, retries=2).text, qmem)
+        learn_review(q_get(s, u, acc_id, 30, retries=2).text, qmem)
     except Exception:
         pass
 
