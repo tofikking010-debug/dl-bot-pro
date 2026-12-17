@@ -22,8 +22,8 @@ cache_lock = threading.Lock()
 ai_lock = threading.Lock()
 inflight_lock = threading.Lock()
 
-quiz_sem = threading.Semaphore(20)
-note_sem = threading.Semaphore(20)
+quiz_sem = threading.Semaphore(10)
+note_sem = threading.Semaphore(8)
 
 global_qcache = {}
 provisional_qcache = {}
@@ -46,7 +46,7 @@ state = {
     "base_url": os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/"),
     "accounts": [],
     "certs": [],
-    "logs": ["🟢 DL Bot Pro Turbo 24/7 ON ነው! API Key አስገባና አካውንቶችን ጨምር — ወዲያውኑ በከፍተኛ ፍጥነት ይሰራል።"]
+    "logs": ["🟢 DL Bot Pro v3 (24/7 ON) ዝግጁ ነው — Anti-Timeout + Fast Login + Live Logs!"]
 }
 
 BAD_NAMES = {
@@ -150,7 +150,7 @@ def upd_acc(acc_id, **kw):
                     )
                 break
 
-def make_session(pool=20, verify=False):
+def make_session(pool=12, verify=False):
     s = requests.Session()
     s.verify = verify
     ad = HTTPAdapter(pool_connections=pool, pool_maxsize=pool, max_retries=0)
@@ -166,46 +166,61 @@ def make_session(pool=20, verify=False):
 def sleep_acc(acc_id, sec):
     end = time.time() + sec
     while is_acc_alive(acc_id) and time.time() < end:
-        time.sleep(min(0.3, max(0.05, end - time.time())))
+        time.sleep(min(0.4, max(0.05, end - time.time())))
 
-def q_get(s, u, acc_id, to=30, user_sem=None):
+def _short_err(e):
+    return f"{type(e).__name__}: {str(e)[:45]}"
+
+def q_get(s, u, acc_id, to=45, user_sem=None, allow_redirects=True, tag="", retries=5):
     last_err = None
-    cto = min(12, to)
-    for i in range(5):
+    rto = max(to, 40)
+    cto = 25
+    for i in range(retries):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
+        t0 = time.time()
         try:
             if user_sem:
                 with user_sem:
                     with quiz_sem:
-                        return s.get(u, timeout=(cto, to), verify=False)
+                        return s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
             with quiz_sem:
-                return s.get(u, timeout=(cto, to), verify=False)
+                return s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
         except Exception as e:
             last_err = e
             if not is_acc_alive(acc_id):
                 raise
-            sleep_acc(acc_id, min(8.0, 1.2 * (i + 1)))
+            if i < retries - 1:
+                ws = min(10.0, 2.0 * (i + 1))
+                lbl = f"[{tag}] " if tag else ""
+                log(f"⏳ {lbl}ኔትወርክ ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
+                sleep_acc(acc_id, ws)
     raise last_err
 
-def q_post(s, u, acc_id, data=None, jd=None, to=35, user_sem=None):
+def q_post(s, u, acc_id, data=None, jd=None, to=48, user_sem=None, allow_redirects=True, tag="", retries=5):
     last_err = None
-    cto = min(12, to)
-    for i in range(5):
+    rto = max(to, 42)
+    cto = 25
+    for i in range(retries):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
+        t0 = time.time()
         try:
             if user_sem:
                 with user_sem:
                     with quiz_sem:
-                        return s.post(u, json=jd, timeout=(cto, to), verify=False) if jd is not None else s.post(u, data=data, timeout=(cto, to), verify=False)
+                        return s.post(u, json=jd, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects) if jd is not None else s.post(u, data=data, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
             with quiz_sem:
-                return s.post(u, json=jd, timeout=(cto, to), verify=False) if jd is not None else s.post(u, data=data, timeout=(cto, to), verify=False)
+                return s.post(u, json=jd, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects) if jd is not None else s.post(u, data=data, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects)
         except Exception as e:
             last_err = e
             if not is_acc_alive(acc_id):
                 raise
-            sleep_acc(acc_id, min(8.0, 1.2 * (i + 1)))
+            if i < retries - 1:
+                ws = min(10.0, 2.0 * (i + 1))
+                lbl = f"[{tag}] " if tag else ""
+                log(f"⏳ {lbl}POST ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
+                sleep_acc(acc_id, ws)
     raise last_err
 
 def _valid_person_name(txt):
@@ -268,12 +283,9 @@ def parse_name_from_html(html_text):
                 return cand
     return ""
 
-def extract_full_name(s, html_text, acc_id, user_sem=None):
-    cand = parse_name_from_html(html_text)
-    if cand:
-        return cand
+def fetch_name_bg(s, acc_id, user, user_sem=None):
     try:
-        er = q_get(s, "https://digitalamhara.et/dl/user/edit.php", acc_id, 22, user_sem=user_sem)
+        er = q_get(s, "https://digitalamhara.et/dl/user/edit.php", acc_id, 40, user_sem=user_sem, retries=2)
         esp = make_soup(er.text)
         fn_el = esp.find("input", {"name": "firstname"})
         ln_el = esp.find("input", {"name": "lastname"})
@@ -281,26 +293,82 @@ def extract_full_name(s, html_text, acc_id, user_sem=None):
         ln = ((ln_el.get("value") if ln_el else "") or "").strip()
         full = _valid_person_name(f"{fn} {ln}".strip())
         if full:
+            upd_acc(acc_id, full_name=full)
+            log(f"👤 ስም ተገኘ: {full} ({user})")
+            save_state()
             return full
     except Exception:
         pass
     try:
-        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 22, user_sem=user_sem)
+        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 40, user_sem=user_sem, retries=1)
         psp = make_soup(pr.text)
         if psp.title and psp.title.string:
-            tp = re.split(r"[:|–—]", psp.title.string)[0]
-            cand = _valid_person_name(tp)
+            cand = _valid_person_name(re.split(r"[:|–—]", psp.title.string)[0])
             if cand:
+                upd_acc(acc_id, full_name=cand)
+                log(f"👤 ስም ተገኘ: {cand} ({user})")
+                save_state()
                 return cand
-        for sel in (".userprofile h2", ".page-header-headings h1", "h1.h2", "h1"):
-            el = psp.select_one(sel)
-            if el:
-                cand = _valid_person_name(el.get_text(" ", strip=True))
-                if cand:
-                    return cand
     except Exception:
         pass
     return ""
+
+def moodle_login(s, acc_id, user, pw, user_sem=None):
+    lu = "https://digitalamhara.et/dl/login/index.php"
+    su = user.split("@")[0]
+    t0 = time.time()
+    upd_acc(acc_id, step="Login 1/2: ገጽ እየከፈተ ነው...")
+    log(f"🔑 [{su}] Login 1/2: ገጽ እየከፈተ ነው...")
+    lr = q_get(s, lu, acc_id, to=45, user_sem=user_sem, tag=su)
+    tk_el = make_soup(lr.text).find("input", {"name": "logintoken"})
+    token = ((tk_el.get("value") if tk_el else "") or "")
+
+    upd_acc(acc_id, step="Login 2/2: Email/Password እየተላከ ነው...")
+    log(f"🔑 [{su}] Login 2/2: Password እየተላከ ({int(time.time()-t0)}s)...")
+    pr = q_post(
+        s, lu, acc_id,
+        data={"anchor": "", "logintoken": token, "username": user, "password": pw},
+        to=50, user_sem=user_sem, allow_redirects=False, tag=su, retries=2
+    )
+
+    dash_html = ""
+    dash_url = "https://digitalamhara.et/dl/my/"
+
+    if pr.status_code in (301, 302, 303, 307, 308):
+        loc = urljoin(lu, pr.headers.get("Location") or "")
+        for _ in range(4):
+            if "login/index.php" in loc and "testsession=" not in loc:
+                return False, "", "Email ወይም Password ተሳስቷል!"
+            if "testsession=" in loc:
+                try:
+                    tr = q_get(s, loc, acc_id, to=45, user_sem=user_sem, allow_redirects=False, tag=su, retries=2)
+                    if tr.status_code in (301, 302, 303, 307, 308):
+                        loc = urljoin(loc, tr.headers.get("Location") or "")
+                        continue
+                    dash_html = tr.text
+                    dash_url = tr.url
+                    break
+                except Exception:
+                    return True, "", ""
+            dash_url = loc or dash_url
+            break
+        if not dash_html and dash_url:
+            try:
+                dr = q_get(s, dash_url, acc_id, to=45, user_sem=user_sem, tag=su, retries=2)
+                if "login/index.php" in dr.url and "testsession=" not in dr.url:
+                    return False, "", "Email ወይም Password ተሳስቷል!"
+                dash_html = dr.text
+            except Exception as de:
+                log(f"⚠️ [{su}] Dashboard ዘገየ ({_short_err(de)}) — ቀጥታ ወደ ኮርሶቹ ያልፋል!")
+                dash_html = ""
+        return True, dash_html, ""
+
+    low = (pr.text or "").lower()
+    if "login/index.php" in pr.url and (
+        "invalid login" in low or "loginerrormessage" in low or 'name="logintoken"' in low
+    ):
+        return False, "", "Email ወይም Password ተሳስቷል!"
+    return True, pr.text, ""
 
 def clean_title(el):
     if not el:
@@ -420,7 +488,7 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
             else:
                 earliest = min(pair_cooldown.get((c[3], c[4]), now) for c in cands)
         if not ready:
-            ws = max(2.0, min(14.0, earliest - now + 0.5))
+            ws = max(2.0, min(15.0, earliest - now + 0.5))
             log(f"⏳ የAPI ገደብ ሞልቷል — {int(ws)}s ጠብቆ ይቀጥላል...")
             sleep_acc(acc_id, ws)
             continue
@@ -435,13 +503,13 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                     r = ai_sess.post(
                         PROVIDERS[p][0], headers=hdr,
                         json={"model": m, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 450},
-                        timeout=(6, 12)
+                        timeout=(10, 20)
                     )
                 else:
                     r = ai_sess.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={k}",
                         json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temp, "maxOutputTokens": 450}},
-                        timeout=(6, 12)
+                        timeout=(10, 20)
                     )
                 if r.status_code in (401, 403):
                     with ai_lock:
@@ -483,7 +551,7 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                     return txt
             except Exception:
                 with ai_lock:
-                    pair_cooldown[(k, m)] = time.time() + 12.0
+                    pair_cooldown[(k, m)] = time.time() + 15.0
     return None
 
 def find_courses(s, manual, sesskey, acc_id, initial_html="", user_sem=None):
@@ -504,7 +572,7 @@ def find_courses(s, manual, sesskey, acc_id, initial_html="", user_sem=None):
             r = q_post(
                 s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_course_get_enrolled_courses_by_timeline_classification",
                 acc_id, jd=[{"index": 0, "methodname": "core_course_get_enrolled_courses_by_timeline_classification", "args": {"offset": 0, "limit": 24, "classification": "all", "sort": "fullname"}}],
-                to=25, user_sem=user_sem
+                to=35, user_sem=user_sem, retries=2
             )
             ad = r.json()
             if isinstance(ad, list) and ad and not ad[0].get("error"):
@@ -518,7 +586,7 @@ def find_courses(s, manual, sesskey, acc_id, initial_html="", user_sem=None):
     if not found:
         for pu in ("https://digitalamhara.et/dl/my/courses.php", "https://digitalamhara.et/dl/grade/report/overview/index.php"):
             try:
-                for a in make_soup(q_get(s, pu, acc_id, to=25, user_sem=user_sem).text).find_all("a", href=True):
+                for a in make_soup(q_get(s, pu, acc_id, to=38, user_sem=user_sem, retries=2).text).find_all("a", href=True):
                     m = re.search(r"/course/view\.php\?id=(\d+)", a["href"]) or re.search(r"/grade/report/user/index\.php\?id=(\d+)", a["href"])
                     if m and m.group(1) != "1" and m.group(1) not in seen:
                         seen.add(m.group(1))
@@ -536,7 +604,7 @@ def fetch_grades(s, curl, acc_id, user_sem=None):
     if not m:
         return gmap, gq
     try:
-        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, to=25, user_sem=user_sem)
+        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, to=40, user_sem=user_sem, retries=3)
         seen = set()
         for tr in make_soup(r.text).select("table.user-grade tr, table tr"):
             lk = tr.select_one("a[href*='/mod/quiz/view.php']")
@@ -572,7 +640,7 @@ def mark_manual_done(s, act, sesskey, acc_id, user_sem=None):
         q_post(
             s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_completion_update_activity_completion_status_manually",
             acc_id, jd=[{"index": 0, "methodname": "core_completion_update_activity_completion_status_manually", "args": {"cmid": int(btn["data-cmid"]), "completed": True}}],
-            to=20, user_sem=user_sem
+            to=35, user_sem=user_sem, retries=2
         )
         return True
     except Exception:
@@ -580,11 +648,11 @@ def mark_manual_done(s, act, sesskey, acc_id, user_sem=None):
 
 def do_feedback(s, url, acc_id, user_sem=None):
     try:
-        r = q_get(s, url, acc_id, to=25, user_sem=user_sem)
+        r = q_get(s, url, acc_id, to=38, user_sem=user_sem, retries=3)
         lk = make_soup(r.text).find("a", href=re.compile(r"complete\.php"))
         if not lk:
             return
-        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, to=25, user_sem=user_sem)
+        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, to=38, user_sem=user_sem, retries=3)
         fm = make_soup(fr.text).find("form", action=re.compile(r"complete\.php"))
         if not fm:
             return
@@ -604,7 +672,7 @@ def do_feedback(s, url, acc_id, user_sem=None):
                 opts = [o.get("value") for o in sel.find_all("option") if o.get("value") and o.get("value") != "0"]
                 if opts:
                     d[sel["name"]] = opts[-1]
-        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, to=25, user_sem=user_sem)
+        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, to=40, user_sem=user_sem, retries=3)
     except Exception:
         pass
 
@@ -618,9 +686,9 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     if user_sem:
                         with user_sem:
                             with note_sem:
-                                return s.get(u, timeout=(10, 22), verify=False)
+                                return s.get(u, timeout=(20, 35), verify=False)
                     with note_sem:
-                        return s.get(u, timeout=(10, 22), verify=False)
+                        return s.get(u, timeout=(20, 35), verify=False)
                 r = _gb(url)
                 if r.status_code >= 400:
                     continue
@@ -638,7 +706,7 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     r = _gb(nu)
                 return True
             def _gn():
-                with s.get(url, timeout=(10, 22), verify=False, stream=True) as r:
+                with s.get(url, timeout=(20, 35), verify=False, stream=True) as r:
                     if r.status_code >= 400:
                         return False
                     for _ch in r.iter_content(chunk_size=2048):
@@ -654,20 +722,20 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     if _gn():
                         return True
         except Exception:
-            sleep_acc(acc_id, 0.7 * (attempt + 1))
+            sleep_acc(acc_id, 1.2 * (attempt + 1))
     return False
 
 def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=None):
     if not silent:
         log(f"🎓 [{full_name or user.split('@')[0]}] ሰርተፍኬት እየወረደ ነው ({label})...")
     try:
-        r = q_get(s, curl, acc_id, 30, user_sem=user_sem)
+        r = q_get(s, curl, acc_id, 42, user_sem=user_sem)
         if is_pdf(r):
             save_pdf_cert(acc_id, user, full_name, label, r.content)
             return True
         sp = make_soup(r.text)
         if "/mod/customcert/view.php" in curl:
-            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 30, user_sem=user_sem)
+            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 42, user_sem=user_sem)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
@@ -680,22 +748,22 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
                 continue
             if (fm.get("method") or "post").lower() == "get":
                 with quiz_sem:
-                    pr = s.get(act, params=fd, timeout=(10, 30), verify=False)
+                    pr = s.get(act, params=fd, timeout=(20, 42), verify=False)
             else:
-                pr = q_post(s, act, acc_id, data=fd, to=32, user_sem=user_sem)
+                pr = q_post(s, act, acc_id, data=fd, to=45, user_sem=user_sem)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
         for a in sp.find_all("a", href=True):
             if any(k in a["href"].lower() for k in ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 30, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 42, user_sem=user_sem)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
         for tg in sp.find_all(["iframe", "object", "embed"]):
             src = tg.get("src") or tg.get("data")
             if src:
-                pr = q_get(s, urljoin(r.url, src), acc_id, 30, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, src), acc_id, 42, user_sem=user_sem)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
@@ -706,12 +774,12 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
 
 def check_my_certs(s, acc_id, user, full_name, user_sem=None):
     try:
-        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 25, user_sem=user_sem)
+        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 40, user_sem=user_sem, retries=2)
         if r.status_code != 200:
             return
         for i, a in enumerate(make_soup(r.text).find_all("a", href=True), 1):
             if any(k in a["href"].lower() for k in ("pluginfile.php", "view.php?code=", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 30, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 42, user_sem=user_sem, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, f"Certificate_{i}", pr.content)
     except Exception:
@@ -821,7 +889,7 @@ def learn_from_view(s, html, base, qmem, acc_id, user_sem=None):
     if "showall=" not in u:
         u += ("&showall=1" if "?" in u else "?showall=1")
     try:
-        learn_review(q_get(s, u, acc_id, 25, user_sem=user_sem).text, qmem)
+        learn_review(q_get(s, u, acc_id, 40, user_sem=user_sem, retries=2).text, qmem)
     except Exception:
         pass
 
