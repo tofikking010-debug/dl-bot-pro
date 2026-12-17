@@ -123,10 +123,10 @@ def batch_ai(ai_sess, acc_id, items, tag, qmem, retry=False):
         to_ask = list(items)
     try:
         tp = 0.15 if retry else 0.0
-        for s0 in range(0, len(to_ask), 12):
+        for s0 in range(0, len(to_ask), 16):
             if not is_acc_alive(acc_id):
                 return None
-            bat = to_ask[s0:s0+12]
+            bat = to_ask[s0:s0+16]
             if len(bat) >= 2:
                 blks = []
                 for idx, it in enumerate(bat, 1):
@@ -135,11 +135,11 @@ def batch_ai(ai_sess, acc_id, items, tag, qmem, retry=False):
                     if m.get("rightanswer"):
                         hs.append(f"Hint: {m['rightanswer']}")
                     if m.get("wrong"):
-                        hs.append(f"WRONG (NEVER PICK): {'; '.join(m['wrong'])}")
+                        hs.append(f"WRONG (DO NOT PICK): {'; '.join(m['wrong'])}")
                     hl = ("\n" + "\n".join(hs)) if hs else ""
                     blks.append(f"Q{idx} [{'MULTIPLE JSON array' if it['is_multi'] else 'SINGLE number'}]: {it['qtext']}{hl}\n" + "\n".join(it["opts"]))
-                pr = "Answer EVERY question with 100% precision. Watch for NOT/EXCEPT/FALSE/Python details. NEVER pick WRONG options. Reply ONLY valid JSON like {\"Q1\":2,\"Q2\":[1,3]}.\n\n" + "\n\n".join(blks)
-                log(f"⚡ {tag} {len(bat)} አዲስ ጥያቄዎች በAI እየተመለሱ ነው...")
+                pr = "Answer EVERY question accurately. Watch for NOT/EXCEPT/FALSE/Python details. Do NOT pick WRONG options. Reply ONLY valid JSON like {\"Q1\":2,\"Q2\":[1,3]}.\n\n" + "\n\n".join(blks)
+                log(f"⚡ {tag} {len(bat)} ጥያቄዎች በ1 AI ጥሪ እየተመለሱ ነው...")
                 ans = ask_ai(ai_sess, acc_id, kstate, pr, tp)
                 if not ans:
                     return None
@@ -169,7 +169,7 @@ def batch_ai(ai_sess, acc_id, items, tag, qmem, retry=False):
                 if m.get("rightanswer"):
                     hs.append(f"Hint: {m['rightanswer']}")
                 if m.get("wrong"):
-                    hs.append(f"WRONG (NEVER PICK): {'; '.join(m['wrong'])}")
+                    hs.append(f"WRONG (DO NOT PICK): {'; '.join(m['wrong'])}")
                 hl = ("\n" + "\n".join(hs)) if hs else ""
                 ans = ask_ai(ai_sess, acc_id, kstate, f"Pick exact correct option number{'(s)' if it['is_multi'] else ''}. Watch for NOT/EXCEPT/Python.{hl}\nReply ONLY number(s).\nQ: {it['qtext']}\n" + "\n".join(it["opts"]), tp)
                 if not ans:
@@ -191,7 +191,7 @@ def batch_ai(ai_sess, acc_id, items, tag, qmem, retry=False):
                         del inflight_questions[qk]
     fb = []
     for it, ev in waited:
-        ev.wait(18)
+        ev.wait(15)
         m = get_mem(it["q_key"], qmem)
         sv = m["correct"] or ([m["rightanswer"]] if m["rightanswer"] else []) or m["provisional"]
         pk = match_opts(it["raw_opts"], sv) if sv else []
@@ -241,7 +241,7 @@ def build_post(ai_sess, acc_id, bundles, tag, qmem, retry=False):
             it["mem"] = m
             need.append(it)
     if hits and not need:
-        log(f"🧠 {tag} {hits} ጥያቄዎች ከBackup/Cache በ0s ተሞሉ!")
+        log(f"🧠 {tag} {hits} ጥያቄዎች ከBackup በ0s ተሞሉ!")
     if need:
         uniq, sq = [], set()
         for it in need:
@@ -297,11 +297,11 @@ def one_post_finish(s, ai_sess, acc_id, resp, tag, qmem, retry=False, user_sem=N
             if not is_acc_alive(acc_id):
                 return None
             try:
-                pr = q_get(s, u, acc_id, 30, user_sem=user_sem)
+                pr = q_get(s, u, acc_id, 25, user_sem=user_sem)
                 return page_bundle(make_soup(pr.text), pr.url) if "attempt.php" in pr.url else None
             except Exception:
                 return None
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=6) as ex:
             bds.extend([b for b in ex.map(_fb, urls[:60]) if b])
     sls = list(dict.fromkeys(sl for b in bds for sl in b["slots"]))
     if not sls or (exp > 0 and len(sls) < exp):
@@ -310,18 +310,18 @@ def one_post_finish(s, ai_sess, acc_id, resp, tag, qmem, retry=False, user_sem=N
     if pd is None:
         return "ABORT"
     pd.update({"slots": ",".join(cslots), "thispage": "0", "nextpage": "-1", "timeup": "0", "finishattempt": "1"})
-    sr = q_post(s, act, acc_id, data=pd, to=45, user_sem=user_sem)
+    sr = q_post(s, act, acc_id, data=pd, to=35, user_sem=user_sem)
     if sr and "summary.php" in sr.url:
         sf = make_soup(sr.text).find("form", action=re.compile(r"processattempt\.php"))
         if sf:
             sd = form_data(sf, False)
             sd["finishattempt"] = "1"
-            sr = q_post(s, urljoin(sr.url, sf["action"]), acc_id, data=sd, to=40, user_sem=user_sem)
+            sr = q_post(s, urljoin(sr.url, sf["action"]), acc_id, data=sd, to=30, user_sem=user_sem)
     return sr if (sr and ("review.php" in sr.url or "view.php" in sr.url)) else None
 
 def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry=False, blocking=False, user_sem=None):
     tag = f"[{label_u[:12]}|{clbl[:14]}]"
-    qr = q_get(s, href, acc_id, user_sem=user_sem)
+    qr = q_get(s, href, acc_id, 28, user_sem=user_sem)
     qsp = make_soup(qr.text)
     if "not available unless" in qr.text.lower() or "currently hidden" in qr.text.lower():
         np = locked_prereqs_of(qsp)
@@ -338,18 +338,18 @@ def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry
         learn_from_view(s, qr.text, qr.url, qmem, acc_id, user_sem=user_sem)
     cont = qsp.find("a", href=re.compile(r"attempt\.php"))
     if cont:
-        ar = q_get(s, urljoin(qr.url, cont["href"]), acc_id, user_sem=user_sem)
+        ar = q_get(s, urljoin(qr.url, cont["href"]), acc_id, 28, user_sem=user_sem)
     else:
         fm = qsp.find("form", action=re.compile(r"startattempt\.php"))
         if not fm:
             return True, pct or 0.0, locked_prereqs_of(qsp)
-        ar = q_post(s, urljoin(qr.url, fm["action"]), acc_id, data=form_data(fm, True), user_sem=user_sem)
+        ar = q_post(s, urljoin(qr.url, fm["action"]), acc_id, data=form_data(fm, True), to=30, user_sem=user_sem)
     if ar and "startattempt.php" in ar.url:
         pf = make_soup(ar.text).find("form", action=re.compile(r"startattempt\.php"))
         if pf:
             pd = form_data(pf, True)
             pd["preflightcheck"] = "1"
-            ar = q_post(s, urljoin(ar.url, pf["action"]), acc_id, data=pd, user_sem=user_sem)
+            ar = q_post(s, urljoin(ar.url, pf["action"]), acc_id, data=pd, to=30, user_sem=user_sem)
     if not ar or ("attempt.php" not in ar.url and "summary.php" not in ar.url):
         return False, pct or 0.0, []
 
@@ -380,13 +380,13 @@ def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry
                 return False, 0.0, []
             pd["slots"] = ",".join(sls)
             pd["next"] = nv
-            ar = q_post(s, act, acc_id, data=pd, user_sem=user_sem)
+            ar = q_post(s, act, acc_id, data=pd, to=32, user_sem=user_sem)
         if ar and "summary.php" in ar.url and is_acc_alive(acc_id):
             sf = make_soup(ar.text).find("form", action=re.compile(r"processattempt\.php"))
             if sf:
                 sd = form_data(sf, False)
                 sd["finishattempt"] = "1"
-                rev = q_post(s, urljoin(ar.url, sf["action"]), acc_id, data=sd, user_sem=user_sem)
+                rev = q_post(s, urljoin(ar.url, sf["action"]), acc_id, data=sd, to=30, user_sem=user_sem)
     if not is_acc_alive(acc_id):
         return False, 0.0, []
 
@@ -397,7 +397,7 @@ def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry
         if pcta is not None:
             ia, pa = f"{pcta:.0f}%", (pcta >= 80.0)
     if pa is None:
-        cr = q_get(s, href, acc_id, user_sem=user_sem)
+        cr = q_get(s, href, acc_id, 25, user_sem=user_sem)
         pa, ia, pcta = quiz_status(cr.text)
         if pa is not True:
             learn_from_view(s, cr.text, cr.url, qmem, acc_id, user_sem=user_sem)
@@ -411,7 +411,7 @@ def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry
     return False, pcta or 0.0, []
 
 def course_snap(s, curl, acc_id, user_sem=None):
-    r = q_get(s, curl, acc_id, 38, user_sem=user_sem)
+    r = q_get(s, curl, acc_id, 30, user_sem=user_sem)
     sp = make_soup(r.text)
     sk = extract_sesskey(r.text)
     h1 = sp.find("h1")
@@ -429,10 +429,10 @@ def course_snap(s, curl, acc_id, user_sem=None):
         if su and len(sp.select("a[href*='/mod/quiz/view.php']")) < 3:
             def _fs(u):
                 try:
-                    return make_soup(q_get(s, u, acc_id, 30, user_sem=user_sem).text)
+                    return make_soup(q_get(s, u, acc_id, 25, user_sem=user_sem).text)
                 except Exception:
                     return None
-            with ThreadPoolExecutor(max_workers=2) as ex:
+            with ThreadPoolExecutor(max_workers=4) as ex:
                 soups.extend([x for x in ex.map(_fs, su[:20]) if x])
     lp, slp, notes, sn, fbs, qm, certs, md = [], set(), [], set(), [], {}, [], 0
     for x in soups:
@@ -474,8 +474,18 @@ def course_snap(s, curl, acc_id, user_sem=None):
 def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_sem, qc):
     clbl = f"Course {cnum}"
     su = full_name or user.split("@")[0]
-    upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} እየከፈተ ነው...")
-    gmap, gq = fetch_grades(s, curl, acc_id, user_sem=user_sem)
+    upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} ኖቶችና ፈተናዎች እየተከፈቱ ነው...")
+
+    with ThreadPoolExecutor(max_workers=2) as pre_ex:
+        f_grades = pre_ex.submit(fetch_grades, s, curl, acc_id, user_sem)
+        f_snap = pre_ex.submit(course_snap, s, curl, acc_id, user_sem)
+        gmap, gq = f_grades.result()
+        first_snap = None
+        try:
+            first_snap = f_snap.result()
+        except Exception:
+            first_snap = None
+
     passed, tries_m, qmems, qnotes, vnotes, fnotes, vfb, elp, cset, got_cert = set(), {}, {}, set(), set(), [], set(), [], False, False
     nths, nst, nlk = [], {"d": 0, "t": 0}, threading.Lock()
 
@@ -486,7 +496,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
             nst["t"] += len(nlst)
             dn, tt = nst["d"], nst["t"]
         upd_acc(acc_id, notes=f"{dn}/{tt}")
-        log(f"📖 [{su[:14]}|{lbl[:12]}] {len(nlst)} ኖቶች 100% እየታዩ ነው...")
+        log(f"📖 [{su[:14]}|{lbl[:12]}] {len(nlst)} ኖቶች በፍጥነት እየታዩ ነው...")
         def _bg():
             def _one(it):
                 if not is_acc_alive(acc_id):
@@ -499,27 +509,33 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
                     else:
                         fnotes.append(it)
                     d_, t_ = nst["d"], nst["t"]
-                if d_ % 15 == 0 or d_ == t_:
+                if d_ % 5 == 0 or d_ == t_:
                     upd_acc(acc_id, notes=f"{d_}/{t_}")
-            with ThreadPoolExecutor(max_workers=2) as ex:
+                    if d_ % 40 == 0 or d_ == t_:
+                        log(f"📖 [{su[:14]}|{lbl[:12]}] ኖት: {d_}/{t_} ✓")
+            with ThreadPoolExecutor(max_workers=6) as ex:
                 list(ex.map(_one, nlst))
         th = threading.Thread(target=_bg, daemon=True)
         th.start()
         nths.append(th)
 
     net_errs = 0
-    for _ in range(70):
+    for it_idx in range(70):
         if not is_acc_alive(acc_id):
             break
         try:
-            sn = course_snap(s, curl, acc_id, user_sem=user_sem)
+            if it_idx == 0 and first_snap is not None:
+                sn = first_snap
+                first_snap = None
+            else:
+                sn = course_snap(s, curl, acc_id, user_sem=user_sem)
             net_errs = 0
         except Exception as e:
             net_errs += 1
             if net_errs >= 5 or not is_acc_alive(acc_id):
                 raise
-            log(f"⚠️ [{su[:14]}] ኔትወርክ ዘገየ ({str(e)[:40]}) — 5s ጠብቆ ይቀጥላል...")
-            sleep_acc(acc_id, 5)
+            log(f"⚠️ [{su[:14]}] ኔትወርክ ዘገየ ({str(e)[:40]}) — 3s ጠብቆ ይቀጥላል...")
+            sleep_acc(acc_id, 3)
             continue
 
         if not cset:
@@ -588,7 +604,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
             except Exception as qe:
                 log(f"⚠️ [{su[:12]}] '{qt[:18]}' ኔትወርክ ተቋረጠ — ዳግም ይሞክራል: {str(qe)[:40]}")
                 tries_m[qh] = tr
-                sleep_acc(acc_id, 4)
+                sleep_acc(acc_id, 2.5)
                 continue
             if not is_acc_alive(acc_id):
                 break
@@ -620,8 +636,8 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
             for th in nths:
                 if th.is_alive() and is_acc_alive(acc_id):
                     waited_notes = True
-                    upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} • ኖቶች 100% እስኪታዩ...")
-                    th.join(300)
+                    upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} • ቀሪ ኖቶች እየተጨረሱ ነው...")
+                    th.join(240)
             with nlk:
                 rb = list(fnotes)
                 fnotes.clear()
@@ -633,7 +649,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
                             vnotes.add(it[0])
                             nst["d"] += 1
                             upd_acc(acc_id, notes=f"{nst['d']}/{nst['t']}")
-                with ThreadPoolExecutor(max_workers=2) as ex:
+                with ThreadPoolExecutor(max_workers=4) as ex:
                     list(ex.map(_rt, rb))
                 continue
             if waited_notes and is_acc_alive(acc_id):
@@ -646,7 +662,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
         for th in nths:
             if th.is_alive():
                 upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} • የመጨረሻ ኖት ፍተሻ...")
-                th.join(300)
+                th.join(240)
         try:
             upd_acc(acc_id, step=f"ኮርስ {cnum}/{tot} • የመጨረሻ ቁልፍና ሰርተፍኬት ፍተሻ...")
             sn = course_snap(s, curl, acc_id, user_sem=user_sem)
@@ -654,7 +670,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
             en = [(u, t) for (u, t) in sn["notes"] if u not in vnotes]
             if en:
                 log(f"📖 [{su[:12]}|{clbl[:12]}] የመጨረሻ {len(en)} ኖቶች እየታዩ ነው...")
-                with ThreadPoolExecutor(max_workers=2) as ex:
+                with ThreadPoolExecutor(max_workers=5) as ex:
                     list(ex.map(lambda it: view_note_guaranteed(s, it[0], acc_id, user_sem=user_sem), en))
             if not got_cert:
                 for ci, cu in enumerate(sn["certs"]):
@@ -664,7 +680,7 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
             log(f"⚠️ [{su[:12]}] የመጨረሻ ፍተሻ: {str(e)[:50]}")
 
     if got_cert:
-        log(f"✅ [{su[:14]}] {clbl} 100% ኖት+Quiz+ቁልፍ አልቆ PDF ወርዷል!")
+        log(f"✅ [{su[:14]}] {clbl} ኖት+Quiz+ቁልፍ አልቆ PDF ወርዷል!")
     save_state()
     gc.collect()
 
@@ -679,25 +695,26 @@ def run_account(acc_id, delay=0.0):
             active_workers.discard(acc_id)
         return
     user, pw = acc["email"], acc["password"]
+    t_start = time.time()
     upd_acc(acc_id, status="running", step="Login እየተደረገ ነው...", error="", notes="0/0", quizzes=0, locks=0)
     lu = "https://digitalamhara.et/dl/login/index.php"
-    user_sem = threading.Semaphore(2)
+    user_sem = threading.Semaphore(8)
     full_name = ""
     try:
-        s, ai_s = make_session(10, False), make_session(4, True)
-        tk = make_soup(q_get(s, lu, acc_id, 35, user_sem=user_sem).text).find("input", {"name": "logintoken"})
-        r = q_post(s, lu, acc_id, data={"anchor": "", "logintoken": tk["value"] if tk else "", "username": user, "password": pw}, to=35, user_sem=user_sem)
+        s, ai_s = make_session(20, False), make_session(6, True)
+        tk = make_soup(q_get(s, lu, acc_id, 28, user_sem=user_sem).text).find("input", {"name": "logintoken"})
+        r = q_post(s, lu, acc_id, data={"anchor": "", "logintoken": tk["value"] if tk else "", "username": user, "password": pw}, to=30, user_sem=user_sem)
         if "login/index.php" in r.url:
             upd_acc(acc_id, status="error", step="", error="Email ወይም Password ተሳስቷል!")
             log(f"❌ [{user}] Login አልተሳካም")
             return
 
         full_name = extract_full_name(s, r.text, acc_id, user_sem=user_sem)
-        upd_acc(acc_id, full_name=full_name or user.split("@")[0], step="ኮርሶችን እየፈለገ ነው...")
-        log(f"✅ ገባ: 👤 {full_name or user} ({user})")
-        check_my_certs(s, acc_id, user, full_name, user_sem=user_sem)
+        shown = full_name or user.split("@")[0]
+        upd_acc(acc_id, full_name=shown, step="ኮርሶችን በፍጥነት እየፈለገ ነው...")
+        log(f"✅ ገባ ({int(time.time()-t_start)}s): 👤 {shown} ({user})")
 
-        cs = find_courses(s, manual_courses, extract_sesskey(r.text), acc_id, user_sem=user_sem) or [
+        cs = find_courses(s, manual_courses, extract_sesskey(r.text), acc_id, initial_html=r.text, user_sem=user_sem) or [
             f"https://digitalamhara.et/dl/course/view.php?id={i}" for i in (2, 3, 4)
         ]
         qc = {"n": 0}
@@ -708,8 +725,8 @@ def run_account(acc_id, delay=0.0):
 
         if is_acc_alive(acc_id):
             check_my_certs(s, acc_id, user, full_name, user_sem=user_sem)
-            upd_acc(acc_id, status="done", step="✅ 100% ኖት + Quiz + ቁልፍ + PDF ተጠናቋል! (ማጥፋት ትችላለህ)", inc_cert=True)
-            log(f"🎉🏆 [{full_name or user}] 100% አለቀ! አዲስ አካውንት መጨመር ትችላለህ።")
+            upd_acc(acc_id, status="done", step=f"✅ ተጠናቋል! ({int(time.time()-t_start)}s • ማጥፋት ትችላለህ)", inc_cert=True)
+            log(f"🎉🏆 [{shown}] ሁሉም ኮርሶች አለቁ! ({int(time.time()-t_start)}s)")
         else:
             with state_lock:
                 still_there = any(a["id"] == acc_id for a in state["accounts"])
@@ -745,7 +762,7 @@ def kick_queue():
                             to_launch.append(a["id"])
                             slots_free -= 1
         for idx, aid in enumerate(to_launch):
-            threading.Thread(target=run_account, args=(aid, idx * 1.5), daemon=True).start()
+            threading.Thread(target=run_account, args=(aid, idx * 0.8), daemon=True).start()
         return len(to_launch)
     except Exception as e:
         log(f"⚠️ Queue ስህተት: {e}")
@@ -767,7 +784,7 @@ def queue_manager_loop():
                         pass
         except Exception as e:
             log(f"⚠️ Manager: {e}")
-        time.sleep(2.0)
+        time.sleep(1.5)
 
 def ensure_manager_running():
     global manager_thread, manager_pid
