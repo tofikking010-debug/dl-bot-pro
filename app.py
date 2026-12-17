@@ -21,7 +21,7 @@ def set_base_url(req):
         state["base_url"] = f"{sc}://{host}".rstrip("/")
 
 HTML = r"""<!DOCTYPE html><html lang="am"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DL Bot Pro 24/7 Always-On</title><style>
+<title>DL Bot Pro v5 TurboModule</title><style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:#eef2f7;margin:0;padding:10px;color:#1e293b}
 .card{max-width:580px;margin:auto;background:#fff;padding:15px;border-radius:16px;box-shadow:0 4px 18px rgba(15,23,42,.08)}
 .top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
@@ -31,7 +31,7 @@ h2{margin:0;color:#1d4ed8;font-size:17px}.pill{font-size:11px;font-weight:700;pa
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}
 .st{background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:7px 4px;text-align:center;font-size:11px;color:#475569}.st b{display:block;font-size:15px;color:#0f172a;margin-top:2px}
 .row{display:flex;gap:6px;margin-top:8px}.sec{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px;margin-top:10px}
-.sec h3{margin:0 0 7px;font-size:13.5px;color:#0f172a;display:flex;justify-content:space-between;align-items:center}
+.sec h3{margin:0 0 7px;font-size:13.5px;color:#0f172a;display:flex;justify-content:space-between;align-items:center;gap:6px}
 label{display:block;font-size:12.5px;font-weight:700;margin-top:8px}
 input[type=text],input[type=password],textarea,select{width:100%;padding:9px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;font-size:13.5px;background:#fff}
 .btn{flex:1;padding:10px 8px;border:none;border-radius:8px;font-weight:700;font-size:13px;color:#fff;cursor:pointer;text-align:center;text-decoration:none;display:inline-block}
@@ -50,8 +50,8 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 .cact{display:flex;gap:6px;margin-top:6px}.cact a{flex:1;text-align:center;padding:7px;color:#fff;text-decoration:none;border-radius:6px;font-weight:700;font-size:12px}
 #logs{margin-top:10px;background:#0f172a;color:#4ade80;padding:10px;border-radius:10px;font-family:monospace;font-size:11.5px;height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
 </style></head><body><div class="card">
-<div class="top"><h2>⚡ DL Bot Pro 24/7 (Always-On)</h2><span id="pill" class="pill">🟢 24/7 ON</span></div>
-<div class="banner">📖 100% ኖት + 1-POST ፈጣን Quiz + ሙሉ ቁልፍ ፍተሻ • Refresh ቢደረግም API Keys እና አካውንቶች በጭራሽ አይጠፉም!</div>
+<div class="top"><h2>🚀 DL Bot Pro v5 TurboModule</h2><span id="pill" class="pill">🟢 24/7 ON</span></div>
+<div class="banner">🎯 3 My Courses ብቻ • ሞጁል በሞጁል እጅግ ፈጣን + ሙሉ ቁልፍ መክፈቻ • ኮድ ቢቀየርም Email/Password እና API Keys አንተ እስካላጠፋህ አይጠፉም!</div>
 <div class="stats">
   <div class="st">🧠 መልሶች<b id="s-cc">0</b></div>
   <div class="st">⚡ እየሰሩ<b id="s-run">0</b></div>
@@ -64,7 +64,7 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 </div>
 
 <div class="sec">
-  <h3>➕ አዲስ አካውንት ጨምር (ወዲያው ራሱ ይጀምራል!)</h3>
+  <h3>➕ አዲስ አካውንት ጨምር (ስልክህ ላይ ይቀመጣል — አይጠፋም!)</h3>
   <div class="row" style="margin-top:0">
     <input id="in-email" type="text" placeholder="Email (user@gmail.com)" autocomplete="off">
     <input id="in-pass" type="password" placeholder="Password" autocomplete="new-password">
@@ -74,7 +74,7 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
     <button class="btn b-purp" onclick="togBulk()">📋 በብዛት ለጥፍ (Bulk)</button>
   </div>
   <div id="bulk-box" style="display:none;margin-top:8px">
-    <textarea id="bulk-txt" rows="3" placeholder="user1@gmail.com,pass123&#10;user2@gmail.com,pass456&#10;user3@gmail.com,pass789"></textarea>
+    <textarea id="bulk-txt" rows="3" placeholder="user1@gmail.com,pass123&#10;user2@gmail.com,pass456"></textarea>
     <button class="btn b-blue" style="width:100%;margin-top:6px" onclick="addBulk()">🚀 ሁሉንም ወደ ወረፋው ጨምር</button>
   </div>
 </div>
@@ -86,13 +86,13 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
   <div class="row">
     <select id="in-conc" style="flex:1.2">
       <option value="2">2 ሰው በአንድ ጊዜ</option>
-      <option value="3" selected>3 ሰው በአንድ ጊዜ (ምርጥ • ፈጣን)</option>
-      <option value="4">4 ሰው በአንድ ጊዜ</option>
-      <option value="5">5 ሰው በአንድ ጊዜ</option>
+      <option value="3">3 ሰው በአንድ ጊዜ</option>
+      <option value="5" selected>5 ሰው በአንድ ጊዜ (ፈጣን)</option>
+      <option value="8">8 ሰው በአንድ ጊዜ (እጅግ ፈጣን)</option>
     </select>
     <button class="btn b-blue" style="flex:0.8" onclick="saveCfg()">💾 ቅንብር አስቀምጥ</button>
   </div>
-  <label class="chk"><input id="autodl" type="checkbox" checked><span>⬇️ እያንዳንዱ ሰርተፍኬት ሲያልቅ በራሱ አውርድ (Auto-Download)</span></label>
+  <label class="chk"><input id="autodl" type="checkbox" checked><span>⬇️ ሰርተፍኬት ሲያልቅ በራሱ አውርድ (Auto-Download)</span></label>
   <div class="row">
     <button id="btn-pause" class="btn b-amb" onclick="togglePause()">⏸️ ለጊዜው አቁም</button>
     <button class="btn b-slate" onclick="testConn()">🔍 ግንኙነት ፈትሽ</button>
@@ -100,7 +100,7 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 </div>
 
 <div class="sec" style="background:#eff6ff;border-color:#93c5fd">
-  <h3>📊 የአካውንቶች ሁኔታ (Live) <button class="sm-btn b-red" onclick="clearDone()">🧹 ያለቁትን ብቻ አጽዳ</button></h3>
+  <h3>📊 የአካውንቶች ሁኔታ (Live) <button class="sm-btn b-red" onclick="clearDone()">🧹 ያለቁትን አጽዳ</button></h3>
   <div id="acc-list"><div style="font-size:12px;color:#64748b">ገና የገባ አካውንት የለም። ከላይ ጨምር!</div></div>
 </div>
 
@@ -114,7 +114,23 @@ input[type=text],input[type=password],textarea,select{width:100%;padding:9px;mar
 <script>
 const $=id=>document.getElementById(id);
 const adSet=new Set(JSON.parse(localStorage.getItem('dlpro_autodl')||'[]'));
+const ACC_STORE='dlpro_accounts_v2';
 let pausedNow=false, lA='', lC='', lL='', busy=false, syncedOnce=false;
+
+function loadLocalAccs(){try{const a=JSON.parse(localStorage.getItem(ACC_STORE)||'[]');return Array.isArray(a)?a:[];}catch(e){return [];}}
+function saveLocalAccs(arr){localStorage.setItem(ACC_STORE,JSON.stringify(arr));}
+function addLocalAccs(items){
+  const cur=loadLocalAccs(), seen=new Set(cur.map(x=>x.email.toLowerCase()));
+  items.forEach(it=>{
+    const em=(it.email||'').trim(), pw=(it.password||'').trim();
+    if(!em||!pw) return;
+    const k=em.toLowerCase();
+    if(seen.has(k)){const idx=cur.findIndex(x=>x.email.toLowerCase()===k);if(idx>=0)cur[idx].password=pw;}
+    else{seen.add(k);cur.push({email:em,password:pw});}
+  });
+  saveLocalAccs(cur);
+}
+function removeLocalEmail(em){saveLocalAccs(loadLocalAccs().filter(x=>x.email.toLowerCase()!==(em||'').toLowerCase()));}
 
 (function init(){
   const k=localStorage.getItem('dlpro_keys'); if(k) $('in-keys').value=k;
@@ -128,7 +144,7 @@ let pausedNow=false, lA='', lC='', lL='', busy=false, syncedOnce=false;
 function togBulk(){$('bulk-box').style.display=$('bulk-box').style.display==='block'?'none':'block';}
 
 async function saveCfg(silent=false){
-  const keys=$('in-keys').value.trim(), conc=+$('in-conc').value||3;
+  const keys=$('in-keys').value.trim(), conc=+$('in-conc').value||5;
   localStorage.setItem('dlpro_keys',keys); localStorage.setItem('dlpro_conc',conc);
   const r=await fetch('/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_keys:keys,concurrency:conc})});
   const d=await r.json(); if(!silent) alert(d.message); poll();
@@ -137,6 +153,7 @@ async function saveCfg(silent=false){
 async function addOne(){
   const email=$('in-email').value.trim(), password=$('in-pass').value.trim();
   if(!email||!password) return alert('Email እና Password ሙላ!');
+  addLocalAccs([{email,password}]);
   await saveCfg(true);
   const r=await fetch('/add_accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accounts:[{email,password}]})});
   const d=await r.json();
@@ -152,6 +169,7 @@ async function addBulk(){
     if(p.length>=2&&p[0].trim()) accounts.push({email:p[0].trim(),password:p.slice(1).join(',').trim()});
   });
   if(!accounts.length) return alert('በትክክል email,password ጻፍ!');
+  addLocalAccs(accounts);
   await saveCfg(true);
   const r=await fetch('/add_accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accounts})});
   const d=await r.json(); alert(d.message);
@@ -159,9 +177,17 @@ async function addBulk(){
   poll();
 }
 
-async function delAcc(id){await fetch('/delete_account/'+id,{method:'POST'});poll();}
+async function delAcc(id,email){
+  removeLocalEmail(email);
+  await fetch('/delete_account/'+id,{method:'POST'});
+  poll();
+}
 async function retryAcc(id){await fetch('/retry_account/'+id,{method:'POST'});poll();}
-async function clearDone(){await fetch('/clear_done',{method:'POST'});poll();}
+async function clearDone(){
+  const d=await(await fetch('/clear_done',{method:'POST'})).json();
+  (d.removed_emails||[]).forEach(em=>removeLocalEmail(em));
+  poll();
+}
 async function togglePause(){await fetch('/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!pausedNow})});poll();}
 async function testConn(){alert((await(await fetch('/test')).json()).message);poll();}
 async function impCache(inp){
@@ -183,18 +209,21 @@ async function poll(){
     const kb=$('kbadge');
     kb.className='kbadge'+(d.api_keys_count>0?' ok':'');
     kb.textContent=d.api_keys_count>0?`🔑 ${d.api_keys_count} Key ዝግጁ`:'🔑 0 Key (አስገባ!)';
+
+    const accs=d.accounts||[];
     if(!syncedOnce){
       syncedOnce=true;
       const localK=$('in-keys').value.trim();
-      if(d.api_keys_count===0 && localK){
-        saveCfg(true);
-      }else if(!localK && d.api_keys_text){
-        $('in-keys').value=d.api_keys_text;
-        localStorage.setItem('dlpro_keys',d.api_keys_text);
+      if(d.api_keys_count===0 && localK) await saveCfg(true);
+      else if(!localK && d.api_keys_text){$('in-keys').value=d.api_keys_text;localStorage.setItem('dlpro_keys',d.api_keys_text);}
+      const savedA=loadLocalAccs();
+      const srvEmails=new Set(accs.map(a=>(a.email||'').toLowerCase()));
+      const missing=savedA.filter(x=>x.email&&x.password&&!srvEmails.has(x.email.toLowerCase()));
+      if(missing.length){
+        await fetch('/add_accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accounts:missing,restored:true})});
       }
     }
 
-    const accs=d.accounts||[];
     $('s-run').textContent=accs.filter(a=>a.status==='running').length;
     $('s-done').textContent=accs.filter(a=>a.status==='done').length;
     $('s-pdf').textContent=$('c-cnt').textContent=(d.certs||[]).length;
@@ -207,7 +236,7 @@ async function poll(){
         <div class="acc ${a.status}">
           <div class="acc-head">
             <div>
-              <div class="acc-name">👤 ${a.full_name||'ስም እየተነበበ ነው...'}</div>
+              <div class="acc-name">👤 ${a.full_name||'ስም እየተነበበ...'}</div>
               <div class="acc-email">${a.email}</div>
             </div>
             <span class="tag ${a.status}">${sm[a.status]||a.status}</span>
@@ -216,7 +245,7 @@ async function poll(){
           <div class="acc-meta">📖 ኖት: <b>${a.notes||'0/0'}</b> • 📝 Quiz: <b>${a.quizzes||0}</b> • 🔒 ቀሪ ቁልፍ: <b>${a.locks||0}</b> • 🎓 PDF: <b>${a.certs_count||0}</b></div>
           <div class="acc-acts">
             ${(a.status==='error'||a.status==='paused'||a.status==='done')?`<button class="sm-btn b-blue" onclick="retryAcc('${a.id}')">🔁 ዳግም ፈትሽ</button>`:''}
-            <button class="sm-btn b-red" onclick="delAcc('${a.id}')">🗑️ አጥፋ</button>
+            <button class="sm-btn b-red" onclick='delAcc(${JSON.stringify(a.id)},${JSON.stringify(a.email)})'>🗑️ አጥፋ</button>
           </div>
         </div>`).join(''):'<div style="font-size:12px;color:#64748b">ገና የገባ አካውንት የለም። ከላይ Email እና Password ጨምር!</div>';
     }
@@ -273,7 +302,7 @@ def config():
     ensure_manager_running()
     d = request.json or {}
     keys = [k.strip() for k in re.split(r"[\n,\s]+", d.get("api_keys", "")) if k.strip()]
-    conc = max(1, min(5, int(d.get("concurrency") or 3)))
+    conc = max(1, min(10, int(d.get("concurrency") or 5)))
     with ai_lock:
         for k in keys:
             dead_pairs.discard(("KEY", k))
@@ -284,21 +313,22 @@ def config():
     save_state()
     kick_queue()
     log(f"⚙️ ቅንብር ተቀምጧል ({len(state['api_keys'])} API Key • {conc} ሰዎች በአንድ ጊዜ)")
-    return jsonify({"ok": True, "message": f"✅ ቅንብሩ ተቀምጧል ({len(state['api_keys'])} API Keys)!"})
+    return jsonify({"ok": True, "message": f"✅ ቅንብሩ ተቀምጧል ({len(state['api_keys'])} API Keys • {conc} ሰዎች)!"})
 
 @app.route("/add_accounts", methods=["POST"])
 def add_accounts():
     set_base_url(request)
     ensure_manager_running()
     d = request.json or {}
+    restored = bool(d.get("restored"))
     added = 0
     with state_lock:
-        existing_emails = {a["email"] for a in state["accounts"] if a["status"] in ("queued", "running")}
+        existing_emails = {a["email"].lower() for a in state["accounts"]}
         for item in (d.get("accounts") or []):
             em = (item.get("email") or "").strip()
             pw = (item.get("password") or "").strip()
-            if em and pw and em not in existing_emails:
-                existing_emails.add(em)
+            if em and pw and em.lower() not in existing_emails:
+                existing_emails.add(em.lower())
                 state["accounts"].append({
                     "id": uuid.uuid4().hex[:8],
                     "email": em, "password": pw, "full_name": "",
@@ -307,13 +337,14 @@ def add_accounts():
                     "error": "", "cancel": False
                 })
                 added += 1
-        state["paused"] = False
+        if added and not restored:
+            state["paused"] = False
     save_state()
     kick_queue()
     if added:
-        log(f"➕ {added} አዲስ አካውንት ወደ 24/7 ወረፋ ተጨምሯል!")
+        log(f"🔄 {added} የተቀመጡ አካውንቶች ከስልክህ ተመልሰው ቀጥለዋል!" if restored else f"➕ {added} አዲስ አካውንት ወደ 24/7 ወረፋ ተጨምሯል!")
         return jsonify({"ok": True, "message": f"✅ {added} አካውንት ተጨምሯል — አሁኑኑ ይጀምራል!"})
-    return jsonify({"ok": False, "message": "አካውንቱ ቀድሞ በስራ ላይ ነው ወይም ባዶ ነው!"})
+    return jsonify({"ok": False, "message": "አካውንቱ ቀድሞ በዝርዝሩ ውስጥ አለ!"})
 
 @app.route("/delete_account/<aid>", methods=["POST"])
 def delete_account(aid):
@@ -324,7 +355,7 @@ def delete_account(aid):
         state["accounts"] = [a for a in state["accounts"] if a["id"] != aid]
     save_state()
     kick_queue()
-    log("🗑️ 1 አካውንት ተሰርዟል።")
+    log("🗑️ 1 አካውንት በተጠቃሚ ተሰርዟል።")
     return jsonify({"ok": True})
 
 @app.route("/retry_account/<aid>", methods=["POST"])
@@ -345,12 +376,11 @@ def retry_account(aid):
 @app.route("/clear_done", methods=["POST"])
 def clear_done():
     with state_lock:
-        before = len(state["accounts"])
+        removed_emails = [a["email"] for a in state["accounts"] if a["status"] == "done"]
         state["accounts"] = [a for a in state["accounts"] if a["status"] != "done"]
-        removed = before - len(state["accounts"])
     save_state()
-    log(f"🧹 {removed} ያለቁ አካውንቶች ጸድተዋል።")
-    return jsonify({"ok": True})
+    log(f"🧹 {len(removed_emails)} ያለቁ አካውንቶች ጸድተዋል።")
+    return jsonify({"ok": True, "removed_emails": removed_emails})
 
 @app.route("/pause", methods=["POST"])
 def pause():
