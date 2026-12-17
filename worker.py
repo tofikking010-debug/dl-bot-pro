@@ -15,7 +15,9 @@ from core import (
 kstate = {"rr": 0}
 active_workers = set()
 active_lock = threading.Lock()
-manager_started = False
+manager_lock = threading.Lock()
+manager_thread = None
+manager_pid = None
 
 def review_pct(html):
     sp = make_soup(html)
@@ -666,11 +668,15 @@ def process_course(s, ai_sess, acc_id, user, full_name, curl, cnum, tot, user_se
     save_state()
     gc.collect()
 
-def run_account(acc_id):
+def run_account(acc_id, delay=0.0):
+    if delay > 0:
+        sleep_acc(acc_id, delay)
     with state_lock:
         acc = next((dict(a) for a in state["accounts"] if a["id"] == acc_id), None)
         manual_courses = state["courses"]
-    if not acc:
+    if not acc or not is_acc_alive(acc_id):
+        with active_lock:
+            active_workers.discard(acc_id)
         return
     user, pw = acc["email"], acc["password"]
     upd_acc(acc_id, status="running", step="Login እየተደረገ ነው...", error="", notes="0/0", quizzes=0, locks=0)
@@ -717,11 +723,39 @@ def run_account(acc_id):
         with active_lock:
             active_workers.discard(acc_id)
         save_state()
+        kick_queue()
+
+def kick_queue():
+    try:
+        if state.get("paused"):
+            return 0
+        to_launch = []
+        with state_lock:
+            conc = max(1, min(5, int(state.get("concurrency") or 3)))
+            with active_lock:
+                slots_free = conc - len(active_workers)
+                if slots_free > 0:
+                    for a in state["accounts"]:
+                        if slots_free <= 0:
+                            break
+                        if a["status"] == "queued" and not a.get("cancel") and a["id"] not in active_workers:
+                            a["status"] = "running"
+                            a["step"] = "እየተጀመረ ነው..."
+                            active_workers.add(a["id"])
+                            to_launch.append(a["id"])
+                            slots_free -= 1
+        for idx, aid in enumerate(to_launch):
+            threading.Thread(target=run_account, args=(aid, idx * 1.5), daemon=True).start()
+        return len(to_launch)
+    except Exception as e:
+        log(f"⚠️ Queue ስህተት: {e}")
+        return 0
 
 def queue_manager_loop():
     last_ping = 0
     while True:
         try:
+            kick_queue()
             now = time.time()
             if now - last_ping > 180:
                 last_ping = now
@@ -731,33 +765,15 @@ def queue_manager_loop():
                         requests.get(f"{b}/ping", timeout=8, verify=False)
                     except Exception:
                         pass
-
-            if not state["paused"]:
-                to_launch = []
-                with state_lock:
-                    conc = max(1, min(5, int(state.get("concurrency") or 3)))
-                    with active_lock:
-                        slots_free = conc - len(active_workers)
-                        if slots_free > 0:
-                            for a in state["accounts"]:
-                                if slots_free <= 0:
-                                    break
-                                if a["status"] == "queued" and not a.get("cancel") and a["id"] not in active_workers:
-                                    a["status"] = "running"
-                                    a["step"] = "እየተጀመረ ነው..."
-                                    active_workers.add(a["id"])
-                                    to_launch.append(a["id"])
-                                    slots_free -= 1
-                for idx, aid in enumerate(to_launch):
-                    if idx > 0:
-                        time.sleep(1.8)
-                    threading.Thread(target=run_account, args=(aid,), daemon=True).start()
-        except Exception:
-            pass
-        time.sleep(1.5)
+        except Exception as e:
+            log(f"⚠️ Manager: {e}")
+        time.sleep(2.0)
 
 def ensure_manager_running():
-    global manager_started
-    if not manager_started:
-        manager_started = True
-        threading.Thread(target=queue_manager_loop, daemon=True).start()
+    global manager_thread, manager_pid
+    pid = os.getpid()
+    with manager_lock:
+        if manager_pid != pid or manager_thread is None or not manager_thread.is_alive():
+            manager_pid = pid
+            manager_thread = threading.Thread(target=queue_manager_loop, daemon=True)
+            manager_thread.start()
