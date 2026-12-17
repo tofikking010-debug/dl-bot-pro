@@ -22,8 +22,8 @@ cache_lock = threading.Lock()
 ai_lock = threading.Lock()
 inflight_lock = threading.Lock()
 
-quiz_sem = threading.Semaphore(10)
-note_sem = threading.Semaphore(8)
+quiz_sem = threading.Semaphore(20)
+note_sem = threading.Semaphore(20)
 
 global_qcache = {}
 provisional_qcache = {}
@@ -46,7 +46,17 @@ state = {
     "base_url": os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/"),
     "accounts": [],
     "certs": [],
-    "logs": ["🟢 ቦቱ 24/7 ON ነው! API Key አስገብተህ Save አድርግና አካውንቶችን ጨምር — ራሱ ወዲያው ይጀምራል።"]
+    "logs": ["🟢 DL Bot Pro Turbo 24/7 ON ነው! API Key አስገባና አካውንቶችን ጨምር — ወዲያውኑ በከፍተኛ ፍጥነት ይሰራል።"]
+}
+
+BAD_NAMES = {
+    "user profile", "profile", "my profile", "public profile", "view profile", "edit profile",
+    "dashboard", "my courses", "home", "site home", "log in", "login", "log out", "logout",
+    "menu", "user menu", "notifications", "messages", "preferences", "grades", "calendar",
+    "private files", "reports", "switch role", "digital amhara", "digital literacy", "welcome",
+    "user", "guest", "skip to main content", "navigation", "toggle", "close", "search",
+    "my account", "account", "settings", "language", "accessibility", "digital amhara learning",
+    "course overview", "recently accessed courses", "timeline", "online users"
 }
 
 def make_soup(html):
@@ -140,10 +150,10 @@ def upd_acc(acc_id, **kw):
                     )
                 break
 
-def make_session(pool=12, verify=False):
+def make_session(pool=20, verify=False):
     s = requests.Session()
     s.verify = verify
-    ad = HTTPAdapter(pool_connections=pool, pool_maxsize=pool)
+    ad = HTTPAdapter(pool_connections=pool, pool_maxsize=pool, max_retries=0)
     s.mount("https://", ad)
     s.mount("http://", ad)
     s.headers.update({
@@ -156,68 +166,136 @@ def make_session(pool=12, verify=False):
 def sleep_acc(acc_id, sec):
     end = time.time() + sec
     while is_acc_alive(acc_id) and time.time() < end:
-        time.sleep(min(0.4, max(0.05, end - time.time())))
+        time.sleep(min(0.3, max(0.05, end - time.time())))
 
-def q_get(s, u, acc_id, to=38, user_sem=None):
+def q_get(s, u, acc_id, to=30, user_sem=None):
     last_err = None
-    for i in range(6):
+    cto = min(12, to)
+    for i in range(5):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
         try:
             if user_sem:
                 with user_sem:
                     with quiz_sem:
-                        return s.get(u, timeout=max(to, 35), verify=False)
+                        return s.get(u, timeout=(cto, to), verify=False)
             with quiz_sem:
-                return s.get(u, timeout=max(to, 35), verify=False)
+                return s.get(u, timeout=(cto, to), verify=False)
         except Exception as e:
             last_err = e
             if not is_acc_alive(acc_id):
                 raise
-            sleep_acc(acc_id, min(12.0, 2.0 * (i + 1)))
+            sleep_acc(acc_id, min(8.0, 1.2 * (i + 1)))
     raise last_err
 
-def q_post(s, u, acc_id, data=None, jd=None, to=42, user_sem=None):
+def q_post(s, u, acc_id, data=None, jd=None, to=35, user_sem=None):
     last_err = None
-    for i in range(6):
+    cto = min(12, to)
+    for i in range(5):
         if not is_acc_alive(acc_id):
             raise RuntimeError("ቆሟል")
         try:
             if user_sem:
                 with user_sem:
                     with quiz_sem:
-                        return s.post(u, json=jd, timeout=max(to, 38), verify=False) if jd is not None else s.post(u, data=data, timeout=max(to, 38), verify=False)
+                        return s.post(u, json=jd, timeout=(cto, to), verify=False) if jd is not None else s.post(u, data=data, timeout=(cto, to), verify=False)
             with quiz_sem:
-                return s.post(u, json=jd, timeout=max(to, 38), verify=False) if jd is not None else s.post(u, data=data, timeout=max(to, 38), verify=False)
+                return s.post(u, json=jd, timeout=(cto, to), verify=False) if jd is not None else s.post(u, data=data, timeout=(cto, to), verify=False)
         except Exception as e:
             last_err = e
             if not is_acc_alive(acc_id):
                 raise
-            sleep_acc(acc_id, min(12.0, 2.0 * (i + 1)))
+            sleep_acc(acc_id, min(8.0, 1.2 * (i + 1)))
     raise last_err
 
-def extract_full_name(s, html_text, acc_id, user_sem=None):
-    def _clean(txt):
-        txt = re.sub(r"\s+", " ", (txt or "")).strip()
-        if not txt or len(txt) < 2 or len(txt) > 70:
-            return ""
-        if re.search(r"^(log in|login|dashboard|my courses|digital|menu|notifications|messages|profile)$", txt, re.I):
-            return ""
-        return txt
-    try:
-        sp = make_soup(html_text)
-        for sel in (".usermenu .usertext", ".userbutton .usertext", "span.usertext", "[data-region='usermenu'] .usertext", ".logininfo a[href*='profile.php']"):
-            el = sp.select_one(sel)
-            if el:
-                cand = _clean(el.get_text(" ", strip=True))
+def _valid_person_name(txt):
+    txt = re.sub(r"^(?:picture|avatar|photo|profile(?:\s+picture)?)\s+of\s+", "", (txt or ""), flags=re.I)
+    txt = re.sub(r"^(?:hi|hello|welcome(?:\s+back)?)\s*,?\s*", "", txt, flags=re.I)
+    txt = re.sub(r"[!.,:;|–—]+$", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    if len(txt) < 2 or len(txt) > 60:
+        return ""
+    low = txt.lower()
+    if low in BAD_NAMES:
+        return ""
+    if any(b in low for b in ("user profile", "public profile", "edit profile", "log in", "log out", "digital amhara", "skip to", "user menu", "my course", "notification", "password", "preference", "course ", "@")):
+        return ""
+    if not re.search(r"[A-Za-z\u1200-\u137F]{2,}", txt):
+        return ""
+    if re.fullmatch(r"[A-Z]{2}", txt):
+        return ""
+    return txt
+
+def parse_name_from_html(html_text):
+    if not html_text:
+        return ""
+    sp = make_soup(html_text)
+    for sel in (
+        ".usermenu .usertext",
+        ".userbutton .usertext",
+        "span.usertext",
+        "[data-region='usermenu'] .usertext",
+        ".logininfo a[href*='user/profile.php']",
+        ".usermenu a[href*='user/profile.php']",
+    ):
+        for el in sp.select(sel):
+            cand = _valid_person_name(el.get_text(" ", strip=True))
+            if cand:
+                return cand
+    for sel in (".usermenu img.userpicture", ".usermenu img[alt]", "img.userpicture[alt]", ".avatar img[alt]"):
+        for el in sp.select(sel):
+            for attr in ("alt", "title"):
+                cand = _valid_person_name(el.get(attr, ""))
                 if cand:
                     return cand
-        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 25, user_sem=user_sem)
+    for el in sp.select("#page-header h1, .page-header-headings h1, h1.h2, h2.h3, h2"):
+        txt = el.get_text(" ", strip=True)
+        m = re.match(r"^(?:welcome(?:\s+back)?|hi|hello)\s*,?\s+([A-Za-z\u1200-\u137F][A-Za-z\u1200-\u137F\s'\-\.]{1,50})", txt, re.I)
+        if m:
+            cand = _valid_person_name(m.group(1))
+            if cand:
+                return cand
+    for pat in (
+        r'"userfullname"\s*:\s*"([^"]{2,60})"',
+        r'"fullname"\s*:\s*"([A-Za-z\u1200-\u137F]+\s+[A-Za-z\u1200-\u137F][^"]{0,50})"',
+        r'data-fullname="([^"]{2,60})"',
+        r'aria-label="(?:Avatar|Picture) of ([^"]{2,60})"',
+    ):
+        m = re.search(pat, html_text, re.I)
+        if m:
+            cand = _valid_person_name(m.group(1))
+            if cand:
+                return cand
+    return ""
+
+def extract_full_name(s, html_text, acc_id, user_sem=None):
+    cand = parse_name_from_html(html_text)
+    if cand:
+        return cand
+    try:
+        er = q_get(s, "https://digitalamhara.et/dl/user/edit.php", acc_id, 22, user_sem=user_sem)
+        esp = make_soup(er.text)
+        fn_el = esp.find("input", {"name": "firstname"})
+        ln_el = esp.find("input", {"name": "lastname"})
+        fn = ((fn_el.get("value") if fn_el else "") or "").strip()
+        ln = ((ln_el.get("value") if ln_el else "") or "").strip()
+        full = _valid_person_name(f"{fn} {ln}".strip())
+        if full:
+            return full
+    except Exception:
+        pass
+    try:
+        pr = q_get(s, "https://digitalamhara.et/dl/user/profile.php", acc_id, 22, user_sem=user_sem)
         psp = make_soup(pr.text)
-        for sel in (".page-header-headings h1", "h1.h2", "h1", ".userprofile h2"):
+        if psp.title and psp.title.string:
+            tp = re.split(r"[:|–—]", psp.title.string)[0]
+            cand = _valid_person_name(tp)
+            if cand:
+                return cand
+        for sel in (".userprofile h2", ".page-header-headings h1", "h1.h2", "h1"):
             el = psp.select_one(sel)
             if el:
-                cand = _clean(el.get_text(" ", strip=True))
+                cand = _valid_person_name(el.get_text(" ", strip=True))
                 if cand:
                     return cand
     except Exception:
@@ -311,7 +389,7 @@ def prov_of(k):
     return "cerebras" if k.startswith("csk-") else "groq" if k.startswith("gsk_") else "openrouter" if k.startswith("sk-or-") else "gemini"
 
 def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
-    sys_msg = "You are a 100%-accurate Digital Literacy, IT, Networking, Cybersecurity, and Python exam expert. Verify every answer carefully."
+    sys_msg = "You are a highly accurate Digital Literacy, IT, Networking, Cybersecurity, and Python exam expert. Verify every answer carefully."
     for _ in range(14):
         if not is_acc_alive(acc_id):
             return None
@@ -319,11 +397,11 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
             keys = list(state["api_keys"])
         if not keys:
             log("⚠️ API Key አልገባም — እባክህ API Key አስገብተህ Save አድርግ!")
-            sleep_acc(acc_id, 6)
+            sleep_acc(acc_id, 5)
             continue
         with ai_lock:
             ds = set(dead_pairs)
-        order = {"cerebras": 0, "groq": 1, "openrouter": 2, "gemini": 3}
+        order = {"cerebras": 0, "groq": 0, "openrouter": 1, "gemini": 2}
         cands = sorted(
             [(order[prov_of(k)], prov_of(k), i, k, m)
              for i, k in enumerate(keys, 1) if ("KEY", k) not in ds
@@ -342,8 +420,8 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
             else:
                 earliest = min(pair_cooldown.get((c[3], c[4]), now) for c in cands)
         if not ready:
-            ws = max(3.0, min(18.0, earliest - now + 1.0))
-            log(f"⏳ የAPI ገደብ ሞልቷል — {int(ws)} ሰከንድ ጠብቆ ራሱ ይቀጥላል...")
+            ws = max(2.0, min(14.0, earliest - now + 0.5))
+            log(f"⏳ የAPI ገደብ ሞልቷል — {int(ws)}s ጠብቆ ይቀጥላል...")
             sleep_acc(acc_id, ws)
             continue
         for _, p, idx, k, m in (ready[off:] + ready[:off]):
@@ -356,14 +434,14 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                         hdr.update({"HTTP-Referer": "https://digitalamhara.et", "X-Title": "DL Bot Pro"})
                     r = ai_sess.post(
                         PROVIDERS[p][0], headers=hdr,
-                        json={"model": m, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 380},
-                        timeout=15
+                        json={"model": m, "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 450},
+                        timeout=(6, 12)
                     )
                 else:
                     r = ai_sess.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={k}",
-                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temp, "maxOutputTokens": 380}},
-                        timeout=14
+                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temp, "maxOutputTokens": 450}},
+                        timeout=(6, 12)
                     )
                 if r.status_code in (401, 403):
                     with ai_lock:
@@ -376,13 +454,13 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                     continue
                 if r.status_code == 429:
                     ra = r.headers.get("Retry-After")
-                    cool = max(10.0, min(50.0, float(ra) if ra and ra.replace(".", "", 1).isdigit() else 22.0))
+                    cool = max(6.0, min(35.0, float(ra) if ra and ra.replace(".", "", 1).isdigit() else 14.0))
                     with ai_lock:
                         pair_cooldown[(k, m)] = time.time() + cool
                     continue
                 if r.status_code in (500, 502, 503):
                     with ai_lock:
-                        pair_cooldown[(k, m)] = time.time() + 40.0
+                        pair_cooldown[(k, m)] = time.time() + 25.0
                     continue
                 data = r.json()
                 if "error" in data:
@@ -393,7 +471,7 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                         elif "api key" in msg:
                             dead_pairs.add(("KEY", k))
                         else:
-                            pair_cooldown[(k, m)] = time.time() + 20.0
+                            pair_cooldown[(k, m)] = time.time() + 15.0
                     continue
                 if p != "gemini":
                     ch = data.get("choices") or []
@@ -405,19 +483,28 @@ def ask_ai(ai_sess, acc_id, kstate, prompt, temp=0.0):
                     return txt
             except Exception:
                 with ai_lock:
-                    pair_cooldown[(k, m)] = time.time() + 25.0
+                    pair_cooldown[(k, m)] = time.time() + 12.0
     return None
 
-def find_courses(s, manual, sesskey, acc_id, user_sem=None):
+def find_courses(s, manual, sesskey, acc_id, initial_html="", user_sem=None):
     if manual:
         return [c.strip() for c in re.split(r"[\n,\s]+", manual) if c.strip()]
     found, seen = [], set()
+    if initial_html:
+        for a in make_soup(initial_html).find_all("a", href=True):
+            m = re.search(r"/course/view\.php\?id=(\d+)", a["href"]) or re.search(r"/grade/report/user/index\.php\?id=(\d+)", a["href"])
+            if m and m.group(1) != "1" and m.group(1) not in seen:
+                seen.add(m.group(1))
+                found.append(f"https://digitalamhara.et/dl/course/view.php?id={m.group(1)}")
+    if len(found) >= 3:
+        found.sort(key=lambda u: int(re.search(r"id=(\d+)", u).group(1)))
+        return found
     if sesskey:
         try:
             r = q_post(
                 s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_course_get_enrolled_courses_by_timeline_classification",
                 acc_id, jd=[{"index": 0, "methodname": "core_course_get_enrolled_courses_by_timeline_classification", "args": {"offset": 0, "limit": 24, "classification": "all", "sort": "fullname"}}],
-                user_sem=user_sem
+                to=25, user_sem=user_sem
             )
             ad = r.json()
             if isinstance(ad, list) and ad and not ad[0].get("error"):
@@ -429,13 +516,15 @@ def find_courses(s, manual, sesskey, acc_id, user_sem=None):
         except Exception:
             pass
     if not found:
-        for pu in ("https://digitalamhara.et/dl/grade/report/overview/index.php", "https://digitalamhara.et/dl/my/courses.php", "https://digitalamhara.et/dl/my/"):
+        for pu in ("https://digitalamhara.et/dl/my/courses.php", "https://digitalamhara.et/dl/grade/report/overview/index.php"):
             try:
-                for a in make_soup(q_get(s, pu, acc_id, user_sem=user_sem).text).find_all("a", href=True):
+                for a in make_soup(q_get(s, pu, acc_id, to=25, user_sem=user_sem).text).find_all("a", href=True):
                     m = re.search(r"/course/view\.php\?id=(\d+)", a["href"]) or re.search(r"/grade/report/user/index\.php\?id=(\d+)", a["href"])
                     if m and m.group(1) != "1" and m.group(1) not in seen:
                         seen.add(m.group(1))
                         found.append(f"https://digitalamhara.et/dl/course/view.php?id={m.group(1)}")
+                if found:
+                    break
             except Exception:
                 pass
     found.sort(key=lambda u: int(re.search(r"id=(\d+)", u).group(1)) if re.search(r"id=(\d+)", u) else 999)
@@ -447,7 +536,7 @@ def fetch_grades(s, curl, acc_id, user_sem=None):
     if not m:
         return gmap, gq
     try:
-        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, user_sem=user_sem)
+        r = q_get(s, f"https://digitalamhara.et/dl/grade/report/user/index.php?id={m.group(1)}", acc_id, to=25, user_sem=user_sem)
         seen = set()
         for tr in make_soup(r.text).select("table.user-grade tr, table tr"):
             lk = tr.select_one("a[href*='/mod/quiz/view.php']")
@@ -483,7 +572,7 @@ def mark_manual_done(s, act, sesskey, acc_id, user_sem=None):
         q_post(
             s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_completion_update_activity_completion_status_manually",
             acc_id, jd=[{"index": 0, "methodname": "core_completion_update_activity_completion_status_manually", "args": {"cmid": int(btn["data-cmid"]), "completed": True}}],
-            user_sem=user_sem
+            to=20, user_sem=user_sem
         )
         return True
     except Exception:
@@ -491,11 +580,11 @@ def mark_manual_done(s, act, sesskey, acc_id, user_sem=None):
 
 def do_feedback(s, url, acc_id, user_sem=None):
     try:
-        r = q_get(s, url, acc_id, user_sem=user_sem)
+        r = q_get(s, url, acc_id, to=25, user_sem=user_sem)
         lk = make_soup(r.text).find("a", href=re.compile(r"complete\.php"))
         if not lk:
             return
-        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, user_sem=user_sem)
+        fr = q_get(s, urljoin(r.url, lk["href"]), acc_id, to=25, user_sem=user_sem)
         fm = make_soup(fr.text).find("form", action=re.compile(r"complete\.php"))
         if not fm:
             return
@@ -515,7 +604,7 @@ def do_feedback(s, url, acc_id, user_sem=None):
                 opts = [o.get("value") for o in sel.find_all("option") if o.get("value") and o.get("value") != "0"]
                 if opts:
                     d[sel["name"]] = opts[-1]
-        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, user_sem=user_sem)
+        q_post(s, urljoin(fr.url, fm.get("action") or fr.url), acc_id, data=d, to=25, user_sem=user_sem)
     except Exception:
         pass
 
@@ -529,9 +618,9 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     if user_sem:
                         with user_sem:
                             with note_sem:
-                                return s.get(u, timeout=25, verify=False)
+                                return s.get(u, timeout=(10, 22), verify=False)
                     with note_sem:
-                        return s.get(u, timeout=25, verify=False)
+                        return s.get(u, timeout=(10, 22), verify=False)
                 r = _gb(url)
                 if r.status_code >= 400:
                     continue
@@ -548,38 +637,37 @@ def view_note_guaranteed(s, url, acc_id, user_sem=None):
                     vis.add(nu)
                     r = _gb(nu)
                 return True
+            def _gn():
+                with s.get(url, timeout=(10, 22), verify=False, stream=True) as r:
+                    if r.status_code >= 400:
+                        return False
+                    for _ch in r.iter_content(chunk_size=2048):
+                        break
+                    return True
             if user_sem:
                 with user_sem:
                     with note_sem:
-                        with s.get(url, timeout=25, verify=False, stream=True) as r:
-                            if r.status_code >= 400:
-                                continue
-                            for _ch in r.iter_content(chunk_size=4096):
-                                break
+                        if _gn():
                             return True
             else:
                 with note_sem:
-                    with s.get(url, timeout=25, verify=False, stream=True) as r:
-                        if r.status_code >= 400:
-                            continue
-                        for _ch in r.iter_content(chunk_size=4096):
-                            break
+                    if _gn():
                         return True
         except Exception:
-            sleep_acc(acc_id, 1.2 * (attempt + 1))
+            sleep_acc(acc_id, 0.7 * (attempt + 1))
     return False
 
 def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=None):
     if not silent:
         log(f"🎓 [{full_name or user.split('@')[0]}] ሰርተፍኬት እየወረደ ነው ({label})...")
     try:
-        r = q_get(s, curl, acc_id, 35, user_sem=user_sem)
+        r = q_get(s, curl, acc_id, 30, user_sem=user_sem)
         if is_pdf(r):
             save_pdf_cert(acc_id, user, full_name, label, r.content)
             return True
         sp = make_soup(r.text)
         if "/mod/customcert/view.php" in curl:
-            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 35, user_sem=user_sem)
+            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 30, user_sem=user_sem)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
@@ -592,22 +680,22 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
                 continue
             if (fm.get("method") or "post").lower() == "get":
                 with quiz_sem:
-                    pr = s.get(act, params=fd, timeout=35, verify=False)
+                    pr = s.get(act, params=fd, timeout=(10, 30), verify=False)
             else:
-                pr = q_post(s, act, acc_id, data=fd, to=38, user_sem=user_sem)
+                pr = q_post(s, act, acc_id, data=fd, to=32, user_sem=user_sem)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
         for a in sp.find_all("a", href=True):
             if any(k in a["href"].lower() for k in ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 30, user_sem=user_sem)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
         for tg in sp.find_all(["iframe", "object", "embed"]):
             src = tg.get("src") or tg.get("data")
             if src:
-                pr = q_get(s, urljoin(r.url, src), acc_id, 35, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, src), acc_id, 30, user_sem=user_sem)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
@@ -618,12 +706,12 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False, user_sem=N
 
 def check_my_certs(s, acc_id, user, full_name, user_sem=None):
     try:
-        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 30, user_sem=user_sem)
+        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 25, user_sem=user_sem)
         if r.status_code != 200:
             return
         for i, a in enumerate(make_soup(r.text).find_all("a", href=True), 1):
             if any(k in a["href"].lower() for k in ("pluginfile.php", "view.php?code=", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, user_sem=user_sem)
+                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 30, user_sem=user_sem)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, f"Certificate_{i}", pr.content)
     except Exception:
@@ -733,7 +821,7 @@ def learn_from_view(s, html, base, qmem, acc_id, user_sem=None):
     if "showall=" not in u:
         u += ("&showall=1" if "?" in u else "?showall=1")
     try:
-        learn_review(q_get(s, u, acc_id, user_sem=user_sem).text, qmem)
+        learn_review(q_get(s, u, acc_id, 25, user_sem=user_sem).text, qmem)
     except Exception:
         pass
 
