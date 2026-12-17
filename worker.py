@@ -7,10 +7,10 @@ from core import (
     RE_ID_PARAM, RE_SECTION_NUM, RE_SECTION_PHP, SKIP_NOTE_KEYS,
     make_soup, save_state, log, upd_acc, is_acc_alive, make_session, sleep_acc,
     q_get, q_post, moodle_login, parse_name_from_html, fetch_name_bg,
-    find_my_3_courses, clean_title, norm_name, names_match, is_cert_url, is_cert_act,
-    extract_sesskey, form_data, ask_ai, fetch_grades, mark_manual_done_cmid, do_feedback,
-    view_note_fast, claim_cert, check_my_certs, is_done, locked_prereqs_of,
-    opt_label, learn_review, learn_from_view, match_opts, get_mem
+    find_my_3_courses, fetch_course_state_ajax, clean_title, norm_name, names_match,
+    is_cert_url, is_cert_act, extract_sesskey, form_data, ask_ai, fetch_grades,
+    mark_manual_done_cmid, do_feedback, view_note_fast, claim_cert, check_my_certs,
+    is_done, locked_prereqs_of, opt_label, learn_review, learn_from_view, match_opts, get_mem
 )
 
 kstate = {"rr": 0}
@@ -335,7 +335,7 @@ def solve_quiz(s, ai_sess, acc_id, label_u, href, title, clbl, qmem, force_retry
         return True, pct, []
     if pas is True and not force_retry:
         return True, pct or 85.0, []
-    if pct is not None and (pct < 99.5):
+    if pct is not None and pct < 99.5:
         learn_from_view(s, qr.text, qr.url, qmem, acc_id)
     cont = qsp.find("a", href=re.compile(r"attempt\.php"))
     if cont:
@@ -429,7 +429,7 @@ def parse_section_html(html, base_url, sesskey_fallback=""):
         if not lk or not lk.get("href"):
             continue
         h = urljoin(base_url, lk["href"]).split("#")[0]
-        if "/dl/mod/" not in h and "/mod/" not in h:
+        if "/mod/" not in h:
             continue
         t = clean_title(lk)[:65]
         df = is_done(act)
@@ -447,7 +447,7 @@ def parse_section_html(html, base_url, sesskey_fallback=""):
         elif "/mod/" in h and not df and h not in sn and not any(k in h for k in SKIP_NOTE_KEYS):
             sn.add(h)
             notes.append((h, t))
-    for a in root.select("a[href*='/mod/quiz/view.php'], a[href*='cert']"):
+    for a in sp.select("a[href*='/mod/quiz/view.php'], a[href*='customcert'], a[href*='simplecertificate'], a[href*='coursecertificate'], a[href*='mod/certificate'], a[href*='tool/certificate']"):
         h = urljoin(base_url, a["href"]).split("#")[0]
         if "/mod/quiz/view.php" in h and h not in qm:
             qm[h] = {"title": clean_title(a)[:65], "done": False}
@@ -466,33 +466,100 @@ def discover_course_sections(s, curl, acc_id):
     cid = cm.group(1) if cm else ""
 
     sections, seen = [], set()
-    root = sp.select_one("#region-main") or sp
-    for a in root.find_all("a", href=True):
+    def _add_sec(url, lbl, order):
+        u = (url or "").split("#")[0]
+        if not u or u in seen:
+            return
+        seen.add(u)
+        sections.append({"url": u, "label": (lbl or f"Section {order}")[:36], "order": order})
+
+    direct_certs, direct_quizzes = [], []
+    if cid and sk:
+        cst = fetch_course_state_ajax(s, cid, sk, acc_id)
+        if isinstance(cst, dict):
+            for sec in (cst.get("section") or []):
+                try:
+                    snum = int(sec.get("number") or 0)
+                except Exception:
+                    snum = 0
+                if snum <= 0:
+                    continue
+                surl = sec.get("sectionurl") or f"https://digitalamhara.et/dl/course/view.php?id={cid}&section={snum}"
+                _add_sec(urljoin(curl, surl), sec.get("title") or f"Section {snum}", snum)
+            for mod in (cst.get("cm") or []):
+                mu = mod.get("url")
+                if not mu:
+                    continue
+                mu = urljoin(curl, mu).split("#")[0]
+                mtype = (mod.get("module") or "").lower()
+                if mtype in ("customcert", "certificate", "simplecertificate", "coursecertificate") or is_cert_url(mu):
+                    if mu not in direct_certs:
+                        direct_certs.append(mu)
+                elif mtype == "quiz" and "/mod/quiz/view.php" in mu:
+                    direct_quizzes.append((mu, (mod.get("name") or "Quiz")[:65]))
+
+    for a in sp.find_all("a", href=True):
         h = urljoin(curl, a["href"]).split("#")[0]
         if h in seen:
             continue
-        is_sec_link = False
-        order = 999
         if cid and f"/course/view.php?id={cid}" in h:
             sm = RE_SECTION_NUM.search(h)
             if sm and int(sm.group(1)) > 0:
-                is_sec_link = True
-                order = int(sm.group(1))
+                _add_sec(h, clean_title(a), int(sm.group(1)))
         elif RE_SECTION_PHP.search(h):
-            is_sec_link = True
-            order = len(sections) + 1
-        if is_sec_link:
-            seen.add(h)
-            lbl = clean_title(a)[:32] or f"Module {len(sections)+1}"
-            sections.append({"url": h, "label": lbl, "order": order})
+            lbl = clean_title(a)
+            if lbl and not any(x["url"] == h for x in sections):
+                _add_sec(h, lbl, len(sections) + 1)
 
-    if not sections:
-        return {"title": ctitle, "sesskey": sk, "found_name": found_name, "inline_html": r.text, "sections": [{"url": curl, "label": ctitle or "Course", "order": 1}]}
+    for a in sp.select("a[href*='customcert'], a[href*='simplecertificate'], a[href*='coursecertificate'], a[href*='mod/certificate'], a[href*='tool/certificate']"):
+        h = urljoin(curl, a["href"]).split("#")[0]
+        if is_cert_url(h) and h not in direct_certs:
+            direct_certs.append(h)
 
-    direct_certs = [urljoin(curl, a["href"]).split("#")[0] for a in root.select("a[href*='cert']") if is_cert_url(a["href"])]
-    if all(x["order"] < 999 for x in sections):
+    has_cert_sec = any(re.search(r"certif|ሰርተፍኬት", x["label"], re.I) for x in sections)
+    has_final_sec = any(re.search(r"final|assessment", x["label"], re.I) for x in sections)
+    if cid and sections and (not has_cert_sec or not has_final_sec):
+        max_num = max((x["order"] for x in sections if x["order"] < 900), default=len(sections))
+        if all(f"/course/view.php?id={cid}&section=" in x["url"] for x in sections[:3]):
+            probe_urls = [f"https://digitalamhara.et/dl/course/view.php?id={cid}&section={k}" for k in range(max_num + 1, max_num + 4)]
+            def _probe(pu):
+                try:
+                    k = int(pu.split("=")[-1])
+                    pr = q_get(s, pu, acc_id, 25, retries=1)
+                    if pr.status_code != 200 or not re.search(rf"[?&]section={k}\b", pr.url):
+                        return None
+                    psp = make_soup(pr.text)
+                    root_p = psp.select_one("#region-main") or psp
+                    has_act = bool(root_p.select("li.activity, .activity-item, .availabilityinfo, a[href*='/mod/quiz/'], a[href*='cert']"))
+                    if not has_act:
+                        return None
+                    sh = root_p.select_one("h2.sectionname, h3.sectionname, .sectionname, h2, h1")
+                    sl = clean_title(sh)[:36] if sh else f"Section {k}"
+                    if sl and ctitle and norm_name(sl) == norm_name(ctitle):
+                        return None
+                    return (pu, sl, k)
+                except Exception:
+                    return None
+            with ThreadPoolExecutor(max_workers=3) as pex:
+                for res in pex.map(_probe, probe_urls):
+                    if res:
+                        _add_sec(res[0], res[1], res[2])
+
+    if sections:
         sections.sort(key=lambda x: x["order"])
-    return {"title": ctitle, "sesskey": sk, "found_name": found_name, "inline_html": None, "direct_certs": direct_certs, "sections": sections}
+        return {
+            "title": ctitle, "sesskey": sk, "found_name": found_name,
+            "overview_html": r.text, "inline_html": None,
+            "direct_certs": direct_certs, "direct_quizzes": direct_quizzes,
+            "sections": sections
+        }
+
+    return {
+        "title": ctitle, "sesskey": sk, "found_name": found_name,
+        "overview_html": r.text, "inline_html": r.text,
+        "direct_certs": direct_certs, "direct_quizzes": direct_quizzes,
+        "sections": [{"url": curl, "label": ctitle or "Course", "order": 1}]
+    }
 
 def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, tot, qc):
     curl = course_info["url"]
@@ -518,14 +585,15 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
 
     sections = ov["sections"]
     sesskey = ov["sesskey"]
+    direct_certs = list(ov.get("direct_certs") or [])
     log(f"📚 [{_su()[:10]}|C{cnum}/{tot}] {clbl[:24]} ({len(sections)} ሞጁሎች • {int(time.time()-t_c)}s)")
 
     got_cert = False
-    for cu in (ov.get("direct_certs") or []):
-        if claim_cert(s, acc_id, user, full_name_ref[0], clbl, cu, True):
+    for ci, cu in enumerate(direct_certs):
+        if claim_cert(s, acc_id, user, full_name_ref[0], clbl if ci == 0 else f"{clbl}_{ci+1}", cu, True):
             got_cert = True
     if not got_cert and course_info.get("progress") == 100 and len(sections) > 1:
-        cert_secs = [sec for sec in sections if re.search(r"certif|ሰርተፍኬት", sec["label"], re.I)]
+        cert_secs = [sec for sec in sections if re.search(r"certif|ሰርተፍኬት", sec["label"], re.I)] or sections[-2:]
         for csec in cert_secs:
             try:
                 cr = q_get(s, csec["url"], acc_id, 28, retries=2)
@@ -586,7 +654,13 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
         th.start()
         nths.append(th)
 
-    passed, tries_m, qmems, vfb, all_locks = set(), {}, {}, set(), {}
+    passed, tries_m, qmems, vfb, elp, all_locks, all_certs = set(), {}, {}, set(), [], {}, list(direct_certs)
+    ov_sn = parse_section_html(ov.get("overview_html") or "", curl, sesskey) if ov.get("overview_html") else None
+    if ov_sn:
+        for cu in ov_sn["certs"]:
+            if cu not in all_certs:
+                all_certs.append(cu)
+
     pref_ex = ThreadPoolExecutor(max_workers=1)
     pref_futs = {}
     def _fetch_sec_html(url):
@@ -601,7 +675,9 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
             if nxt_u not in pref_futs:
                 pref_futs[nxt_u] = pref_ex.submit(_fetch_sec_html, nxt_u)
 
-        for loop_i in range(18):
+        max_loops = 65 if len(sections) == 1 else 22
+        notes_waited_once = False
+        for loop_i in range(max_loops):
             if not is_acc_alive(acc_id):
                 break
             try:
@@ -627,8 +703,17 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
                 full_name_ref[0] = sn["found_name"]
                 upd_acc(acc_id, full_name=full_name_ref[0])
 
-            lps = sn["lp"]
-            all_locks[s_idx] = lps
+            for cu in sn["certs"]:
+                if cu not in all_certs:
+                    all_certs.append(cu)
+
+            lps = list(sn["lp"])
+            slp = {norm_name(p) for p in lps}
+            for p in elp:
+                if norm_name(p) not in slp:
+                    slp.add(norm_name(p))
+                    lps.append(p)
+            all_locks[s_idx] = sn["lp"]
             upd_acc(acc_id, locks=sum(len(v) for v in all_locks.values()))
 
             nn = [(u, t) for (u, t) in sn["notes"] if u not in qnotes]
@@ -650,6 +735,10 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
                     vfb.add(fu)
 
             qm = sn["qm"]
+            if len(sections) == 1:
+                for gh, gt, _ in gq:
+                    if gh not in qm:
+                        qm[gh] = {"title": gt, "done": False}
             blk, nor = [], []
             for qh, qi in qm.items():
                 ib = any(names_match(qi["title"], p) for p in lps)
@@ -697,6 +786,9 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
                 if npct is not None:
                     gmap[qh] = max(gmap.get(qh, 0.0), npct)
                 if dp:
+                    for x in dp:
+                        if x not in elp:
+                            elp.append(x)
                     tries_m[qh] = tr
                     continue
                 q_ran = True
@@ -710,7 +802,7 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
                 elif ib:
                     break
 
-            if sn["certs"] and not got_cert and not lps:
+            if sn["certs"] and not got_cert and not sn["lp"]:
                 quiz_active.set()
                 try:
                     for ci, cu in enumerate(sn["certs"]):
@@ -719,9 +811,17 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
                 finally:
                     quiz_active.clear()
 
-            if blk_solved or (q_ran and lps):
+            if blk_solved or (q_ran and sn["lp"]):
                 continue
             if not q_ran and not nn:
+                if sn["lp"] and not notes_waited_once and any(th.is_alive() for th in nths) and is_acc_alive(acc_id):
+                    notes_waited_once = True
+                    quiz_active.clear()
+                    upd_acc(acc_id, step=f"C{cnum}/{tot} • M{s_idx+1} ኖቶች እስኪያልቁ...")
+                    for th in nths:
+                        if th.is_alive():
+                            th.join(180)
+                    continue
                 break
 
         if all_locks.get(s_idx) and not got_cert and is_acc_alive(acc_id):
@@ -749,22 +849,66 @@ def process_course(s, ai_sess, acc_id, user, full_name_ref, course_info, cnum, t
             with ThreadPoolExecutor(max_workers=4) as ex:
                 list(ex.map(_rt, rb))
 
-        if not got_cert:
-            cert_secs = [sec for sec in sections if re.search(r"certif|ሰርተፍኬት", sec["label"], re.I)] or sections[-1:]
-            for csec in cert_secs:
+        extra_quizzes = list(gq) + [(u, t, None) for (u, t) in (ov.get("direct_quizzes") or [])]
+        if ov_sn:
+            extra_quizzes.extend([(u, qi["title"], None) for u, qi in ov_sn["qm"].items()])
+        seen_eq = set()
+        for qh, qt, _ in extra_quizzes:
+            if not is_acc_alive(acc_id) or qh in seen_eq:
+                continue
+            seen_eq.add(qh)
+            pp = gmap.get(qh)
+            if qh in passed or (pp is not None and pp >= 80.0):
+                continue
+            if re.search(r"final|assessment|exam", qt, re.I) or not got_cert:
+                log(f"📝 [{_su()[:10]}|C{cnum} Final] '{qt[:24]}' እየተፈተሸ...")
+                upd_acc(acc_id, step=f"C{cnum}/{tot} • Final: {qt[:18]}")
                 try:
-                    upd_acc(acc_id, step=f"C{cnum}/{tot} • ሰርተፍኬት ፍተሻ...")
-                    csn = parse_section_html(q_get(s, csec["url"], acc_id, 30, retries=2).text, csec["url"], sesskey)
-                    if csn["lp"]:
-                        log(f"⚠️ [{_su()[:10]}|C{cnum}] ሰርተፍኬት ቁልፍ: {', '.join(csn['lp'][:2])}")
-                    for ci, cu in enumerate(csn["certs"]):
-                        if claim_cert(s, acc_id, user, full_name_ref[0], clbl if ci == 0 else f"{clbl}_{ci+1}", cu, False):
-                            got_cert = True
-                except Exception as e:
-                    log(f"⚠️ [{_su()[:10]}] ሰርተፍኬት ፍተሻ: {str(e)[:40]}")
+                    ok, npct, dp = solve_quiz(s, ai_sess, acc_id, _su(), qh, qt, f"C{cnum}F", qmems.setdefault(qh, {}), False, True)
+                    if ok:
+                        passed.add(qh)
+                        qc["n"] += 1
+                        upd_acc(acc_id, quizzes=qc["n"])
+                except Exception as qe:
+                    log(f"⚠️ [{_su()[:10]}] '{qt[:16]}' ስህተት: {str(qe)[:32]}")
+
+        if not got_cert:
+            try:
+                upd_acc(acc_id, step=f"C{cnum}/{tot} • ሰርተፍኬት ፍተሻ...")
+                fresh_ov = discover_course_sections(s, curl, acc_id)
+                for cu in (fresh_ov.get("direct_certs") or []):
+                    if cu not in all_certs:
+                        all_certs.append(cu)
+                for ci, cu in enumerate(all_certs):
+                    if claim_cert(s, acc_id, user, full_name_ref[0], clbl if ci == 0 else f"{clbl}_{ci+1}", cu, False):
+                        got_cert = True
+                        break
+                if not got_cert:
+                    cand_secs = [sec for sec in fresh_ov["sections"] if re.search(r"certif|ሰርተፍኬት|final|assessment", sec["label"], re.I)] or fresh_ov["sections"][-2:]
+                    for csec in cand_secs:
+                        csn = parse_section_html(q_get(s, csec["url"], acc_id, 30, retries=2).text, csec["url"], sesskey)
+                        for qh, qi in csn["qm"].items():
+                            if qh not in passed and (gmap.get(qh) is None or gmap.get(qh, 0.0) < 80.0):
+                                ok, npct, _ = solve_quiz(s, ai_sess, acc_id, _su(), qh, qi["title"], f"C{cnum}End", qmems.setdefault(qh, {}), False, True)
+                                if ok:
+                                    passed.add(qh)
+                                    qc["n"] += 1
+                                    upd_acc(acc_id, quizzes=qc["n"])
+                        if csn["lp"]:
+                            log(f"🔒 [{_su()[:10]}|C{cnum}] '{csec['label'][:16]}' ቁልፍ: {', '.join(csn['lp'][:2])}")
+                        for ci, cu in enumerate(csn["certs"]):
+                            if claim_cert(s, acc_id, user, full_name_ref[0], clbl if ci == 0 else f"{clbl}_{ci+1}", cu, False):
+                                got_cert = True
+                                break
+                        if got_cert:
+                            break
+            except Exception as e:
+                log(f"⚠️ [{_su()[:10]}] ሰርተፍኬት ፍተሻ: {str(e)[:40]}")
 
     if got_cert:
         log(f"✅🎓 [{_su()[:10]}|C{cnum}] {clbl[:20]} PDF ወርዷል ({int(time.time()-t_c)}s)!")
+    else:
+        log(f"⚠️ [{_su()[:10]}|C{cnum}] {clbl[:20]} PDF ገና አልወረደም — መጨረሻ ላይ ከMy Certificates ይፈተሻል።")
     save_state()
     gc.collect()
 
