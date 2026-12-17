@@ -46,7 +46,7 @@ state = {
     "base_url": os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/"),
     "accounts": [],
     "certs": [],
-    "logs": ["🚀 DL Bot Pro v5 TurboModule (24/7 ON) ዝግጁ ነው — 3 My Courses + Module-by-Module + ቋሚ አካውንት!"]
+    "logs": ["🚀 DL Bot Pro v6 CertLock (24/7 ON) ዝግጁ ነው — Final Assessment + Certification + ሙሉ ቁልፍ መክፈቻ!"]
 }
 
 RE_SPACES = re.compile(r"\s+")
@@ -93,7 +93,7 @@ STOP_WORDS = frozenset(("quiz", "the", "and", "of"))
 REDIRECT_CODES = frozenset((301, 302, 303, 307, 308))
 CERT_URL_KEYS = ("/mod/customcert/", "/mod/certificate/", "/mod/simplecertificate/", "/mod/coursecertificate/", "/admin/tool/certificate/")
 CERT_MOD_CLASSES = ("modtype_customcert", "modtype_certificate", "modtype_simplecertificate", "modtype_coursecertificate")
-CERT_LINK_KEYS = ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", ".pdf")
+CERT_LINK_KEYS = ("downloadown", "downloadissue", "action=get", "pluginfile.php", "tool/certificate/view.php", "issue", "certificate", "download", ".pdf")
 SKIP_NOTE_KEYS = ("/mod/label/", "/mod/quiz/", "/mod/feedback/")
 
 BAD_NAMES = frozenset((
@@ -401,7 +401,7 @@ def moodle_login(s, acc_id, user, pw):
 
 def find_my_3_courses(s, manual, sesskey, acc_id, initial_html="", soup=None):
     if manual:
-        return [c.strip() for c in re.split(r"[\n,\s]+", manual) if c.strip()]
+        return [{"url": c.strip(), "name": f"Course {i}", "progress": None} for i, c in enumerate(re.split(r"[\n,\s]+", manual), 1) if c.strip()]
 
     if sesskey:
         try:
@@ -447,6 +447,27 @@ def find_my_3_courses(s, manual, sesskey, acc_id, initial_html="", soup=None):
         ]
     found.sort(key=lambda x: int(RE_ID_PARAM.search(x["url"]).group(1)))
     return found[:3]
+
+def fetch_course_state_ajax(s, cid, sesskey, acc_id):
+    if not cid or not sesskey:
+        return None
+    try:
+        r = q_post(
+            s, f"https://digitalamhara.et/dl/lib/ajax/service.php?sesskey={sesskey}&info=core_courseformat_get_state",
+            acc_id,
+            jd=[{"index": 0, "methodname": "core_courseformat_get_state", "args": {"courseid": int(cid)}}],
+            to=28, retries=2
+        )
+        ad = r.json()
+        if isinstance(ad, list) and ad and not ad[0].get("error"):
+            raw = ad[0].get("data")
+            if isinstance(raw, str):
+                return json.loads(raw)
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return None
 
 def clean_title(el):
     if not el:
@@ -768,16 +789,27 @@ def view_note_fast(s, url, acc_id, quiz_active=None):
     return False
 
 def claim_cert(s, acc_id, user, full_name, label, curl, silent=False):
+    su = full_name or user.split("@")[0]
     if not silent:
-        log(f"🎓 [{full_name or user.split('@')[0]}] ሰርተፍኬት እየወረደ ({label})...")
+        log(f"🎓 [{su[:10]}] ሰርተፍኬት እየወረደ ({label[:18]})...")
     try:
-        r = q_get(s, curl, acc_id, 35, retries=3)
+        r = q_get(s, curl, acc_id, 38, retries=3)
         if is_pdf(r):
             save_pdf_cert(acc_id, user, full_name, label, r.content)
             return True
+        low = (r.text or "").lower()
+        if "not available unless" in low and not silent:
+            log(f"🔒 [{su[:10]}] '{label[:16]}' ሰርተፍኬት ተቆልፏል!")
         sp = make_soup(r.text)
+        sep = "&" if "?" in curl else "?"
         if "/mod/customcert/view.php" in curl:
-            pr = q_get(s, f"{curl}{'&' if '?' in curl else '?'}downloadown=1", acc_id, 35, retries=2)
+            for qparam in ("downloadown=1", "downloadissue=1"):
+                pr = q_get(s, f"{curl}{sep}{qparam}", acc_id, 38, retries=2)
+                if is_pdf(pr):
+                    save_pdf_cert(acc_id, user, full_name, label, pr.content)
+                    return True
+        if "/mod/certificate/view.php" in curl or "/mod/simplecertificate/view.php" in curl:
+            pr = q_get(s, f"{curl}{sep}action=get", acc_id, 38, retries=2)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
@@ -787,45 +819,67 @@ def claim_cert(s, acc_id, user, full_name, label, curl, silent=False):
                 continue
             fd = form_data(fm, True)
             if not fd:
-                continue
+                if "/mod/customcert/" in curl:
+                    fd = {"downloadown": "1"}
+                else:
+                    continue
             if (fm.get("method") or "post").lower() == "get":
                 with quiz_sem:
-                    pr = s.get(act, params=fd, timeout=(15, 35), verify=False)
+                    pr = s.get(act, params=fd, timeout=(15, 38), verify=False)
             else:
-                pr = q_post(s, act, acc_id, data=fd, to=38, retries=2)
+                pr = q_post(s, act, acc_id, data=fd, to=40, retries=2)
             if is_pdf(pr):
                 save_pdf_cert(acc_id, user, full_name, label, pr.content)
                 return True
         for a in sp.find_all("a", href=True):
-            if any(k in a["href"].lower() for k in CERT_LINK_KEYS):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, retries=2)
+            href_l = a["href"].lower()
+            if any(k in href_l for k in CERT_LINK_KEYS):
+                if any(b in href_l for b in ("login", "logout", "my_certificates", "my.php")):
+                    continue
+                target = urljoin(r.url, a["href"])
+                if target.split("#")[0] == curl.split("#")[0]:
+                    continue
+                pr = q_get(s, target, acc_id, 38, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
         for tg in sp.find_all(["iframe", "object", "embed"]):
             src = tg.get("src") or tg.get("data")
             if src:
-                pr = q_get(s, urljoin(r.url, src), acc_id, 35, retries=2)
+                pr = q_get(s, urljoin(r.url, src), acc_id, 38, retries=2)
                 if is_pdf(pr):
                     save_pdf_cert(acc_id, user, full_name, label, pr.content)
                     return True
+        if not silent:
+            log(f"⚠️ [{su[:10]}] '{label[:16]}' PDF አልተመለሰም (status={r.status_code})")
     except Exception as e:
         if not silent:
-            log(f"❌ [{full_name or user.split('@')[0]}] ሰርተፍኬት ስህተት: {e}")
+            log(f"❌ [{su[:10]}] ሰርተፍኬት ስህተት: {e}")
     return False
 
 def check_my_certs(s, acc_id, user, full_name):
-    try:
-        r = q_get(s, "https://digitalamhara.et/dl/admin/tool/certificate/my.php", acc_id, 30, retries=2)
-        if r.status_code != 200:
-            return
-        for i, a in enumerate(make_soup(r.text).find_all("a", href=True), 1):
-            if any(k in a["href"].lower() for k in ("pluginfile.php", "view.php?code=", ".pdf")):
-                pr = q_get(s, urljoin(r.url, a["href"]), acc_id, 35, retries=2)
-                if is_pdf(pr):
-                    save_pdf_cert(acc_id, user, full_name, f"Certificate_{i}", pr.content)
-    except Exception:
-        pass
+    endpoints = (
+        "https://digitalamhara.et/dl/admin/tool/certificate/my.php",
+        "https://digitalamhara.et/dl/mod/customcert/my_certificates.php",
+    )
+    for ep in endpoints:
+        try:
+            r = q_get(s, ep, acc_id, 30, retries=2)
+            if r.status_code != 200 or ("login/index.php" in r.url and "testsession=" not in r.url):
+                continue
+            sp = make_soup(r.text)
+            for i, a in enumerate(sp.find_all("a", href=True), 1):
+                hl = a["href"].lower()
+                if any(k in hl for k in ("pluginfile.php", "view.php?code=", "downloadcert", "downloadown", ".pdf")):
+                    target = urljoin(r.url, a["href"])
+                    pr = q_get(s, target, acc_id, 35, retries=2)
+                    if is_pdf(pr):
+                        lbl = clean_title(a)[:28] or f"Certificate_{i}"
+                        if lbl.lower() in ("download", "view", "view certificate", "get certificate"):
+                            lbl = f"Certificate_{i}"
+                        save_pdf_cert(acc_id, user, full_name, lbl, pr.content)
+        except Exception:
+            pass
 
 def is_done(act):
     if not act:
