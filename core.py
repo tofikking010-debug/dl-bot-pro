@@ -22,7 +22,6 @@ cache_lock = threading.Lock()
 ai_lock = threading.Lock()
 inflight_lock = threading.Lock()
 
-# Balanced semaphores: max 2 simultaneous logins prevents PHP/WAF login stalls!
 login_sem = threading.Semaphore(2)
 quiz_sem = threading.Semaphore(20)
 note_sem = threading.Semaphore(28)
@@ -38,10 +37,10 @@ PROVIDERS = {
 }
 
 state = {
-    "paused": False, "concurrency": 5, "courses": "", "api_keys": [],
+    "paused": False, "lock_paused": False, "concurrency": 5, "courses": "", "api_keys": [],
     "base_url": os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/"),
-    "accounts": [], "certs": [],
-    "logs": ["🚀 DL Bot Pro v7 Anti-Hang (24/7 ON) ዝግጁ ነው — HardTimeout + Login Queue + CertLock!"]
+    "accounts": [], "lock_accounts": [], "certs": [],
+    "logs": ["🚀 DL Bot Pro v8 LockGuard (24/7 ON) ዝግጁ ነው — ዋናው ቦት + ለብቻ ቁልፍ መፈተሻ!"]
 }
 
 RE_SPACES = re.compile(r"\s+")
@@ -63,9 +62,9 @@ RE_COMPLETE_PHP = re.compile(r"complete\.php")
 RE_CERT_WORD = re.compile(r"certificate|certification|ሰርተፍኬት", re.I)
 RE_TODO_FAIL = re.compile(r"\bTo do\b|\bFailed\b", re.I)
 RE_DONE = re.compile(r"\bDone\b")
-RE_LOCK_PREFIX = re.compile(r"^(?:not available|restricted)", re.I)
-RE_PREREQ = re.compile(r"(?:score in|activity|complete)\s+([A-Za-z0-9][^.,;\n]+)", re.I)
-RE_PREREQ_TAIL = re.compile(r"\s*(?:show more|is marked complete).*$", re.I)
+RE_LOCK_PREFIX = re.compile(r"^(?:not available|restricted|available unless)", re.I)
+RE_PREREQ = re.compile(r"(?:certain score in|higher than a certain score in|score in|activity|complete|achieve[^:]*in)\s+([A-Za-z0-9][^.,;\n]+)", re.I)
+RE_PREREQ_TAIL = re.compile(r"\s*(?:show more|is marked complete|is completed).*$", re.I)
 RE_R01 = re.compile(r"\br[01]\b")
 RE_RIGHTANS = re.compile(r"^The correct answers?\s+(?:is|are)\s*:\s*", re.I)
 RE_REVIEW_LINK = re.compile(r"review\.php\?attempt=")
@@ -133,12 +132,13 @@ def load_disk():
             state["api_keys"] = s.get("api_keys", [])
             state["concurrency"] = int(s.get("concurrency", 5))
             state["courses"] = s.get("courses", "")
-            accs = s.get("accounts", [])
-            for a in accs:
-                if a.get("status") == "running":
-                    a["status"], a["step"] = "queued", "ሰርቨሩ እንደገና ሲነሳ ራሱ ይቀጥላል..."
-                a["cancel"] = False
-            state["accounts"] = accs
+            for key in ("accounts", "lock_accounts"):
+                accs = s.get(key, [])
+                for a in accs:
+                    if a.get("status") == "running":
+                        a["status"], a["step"] = "queued", "ሰርቨሩ እንደገና ሲነሳ ራሱ ይቀጥላል..."
+                    a["cancel"] = False
+                state[key] = accs
             if s.get("logs"): state["logs"] = s["logs"][-150:]
     except Exception: pass
 
@@ -156,6 +156,7 @@ def save_state():
                 "concurrency": state["concurrency"], "courses": state["courses"],
                 "api_keys": state["api_keys"],
                 "accounts": [{k: v for k, v in a.items() if k != "cancel"} for a in state["accounts"]],
+                "lock_accounts": [{k: v for k, v in a.items() if k != "cancel"} for a in state["lock_accounts"]],
                 "certs": state["certs"], "logs": state["logs"][-150:]
             }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
@@ -168,13 +169,16 @@ def log(msg):
     t = time.strftime("%H:%M:%S")
     with state_lock:
         state["logs"].append(f"[{t}] {msg}")
-        if len(state["logs"]) > 300: state["logs"] = state["logs"][-300:]
+        if len(state["logs"]) > 350: state["logs"] = state["logs"][-350:]
 
 def is_acc_alive(acc_id):
     with state_lock:
-        if state["paused"]: return False
         for a in state["accounts"]:
-            if a["id"] == acc_id: return not a.get("cancel", False)
+            if a["id"] == acc_id:
+                return (not state["paused"]) and (not a.get("cancel", False))
+        for a in state["lock_accounts"]:
+            if a["id"] == acc_id:
+                return (not state["lock_paused"]) and (not a.get("cancel", False))
     return False
 
 def upd_acc(acc_id, **kw):
@@ -186,7 +190,12 @@ def upd_acc(acc_id, **kw):
                     if v is not None: a[k] = v
                 if inc:
                     a["certs_count"] = sum(1 for c in state["certs"] if c.get("acc_id") == acc_id and c.get("is_pdf"))
-                break
+                return
+        for a in state["lock_accounts"]:
+            if a["id"] == acc_id:
+                for k, v in kw.items():
+                    if v is not None: a[k] = v
+                return
 
 def make_session(pool=32, verify=False):
     s = requests.Session(); s.verify = verify
@@ -206,7 +215,6 @@ def sleep_acc(acc_id, sec):
 def _short_err(e): return f"{type(e).__name__}: {str(e)[:40]}"
 
 def _hard_req(fn, hard_to):
-    """Wall-clock timeout wrapper: breaks DNS, TLS, redirect & slow-trickle hangs!"""
     box, ev = {"res": None, "err": None}, threading.Event()
     def _run():
         try: box["res"] = fn()
@@ -227,17 +235,14 @@ def q_get(s, u, acc_id, to=30, allow_redirects=True, tag="", retries=3):
         hdrs = {"Connection": "close"} if i >= 1 else None
         try:
             with quiz_sem:
-                return _hard_req(
-                    lambda: s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects, headers=hdrs),
-                    hard_to
-                )
+                return _hard_req(lambda: s.get(u, timeout=(cto, rto), verify=False, allow_redirects=allow_redirects, headers=hdrs), hard_to)
         except Exception as e:
             last_err = e
             if not is_acc_alive(acc_id): raise
             if i < retries - 1:
                 ws = min(5.0, 1.5 * (i + 1))
                 log(f"⏳ {f'[{tag}] ' if tag else ''}GET ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
-                upd_acc(acc_id, step=f"Retry {i+2}/{retries} ({int(time.time()-t0)}s)...") if tag else None
+                if tag: upd_acc(acc_id, step=f"Retry {i+2}/{retries} ({int(time.time()-t0)}s)...")
                 sleep_acc(acc_id, ws)
     raise last_err
 
@@ -262,7 +267,7 @@ def q_post(s, u, acc_id, data=None, jd=None, to=32, allow_redirects=True, tag=""
             if i < retries - 1:
                 ws = min(5.0, 1.5 * (i + 1))
                 log(f"⏳ {f'[{tag}] ' if tag else ''}POST ዘገየ ({_short_err(e)}, {int(time.time()-t0)}s) — retry {i+2}/{retries}...")
-                upd_acc(acc_id, step=f"POST Retry {i+2}/{retries} ({int(time.time()-t0)}s)...") if tag else None
+                if tag: upd_acc(acc_id, step=f"POST Retry {i+2}/{retries} ({int(time.time()-t0)}s)...")
                 sleep_acc(acc_id, ws)
     raise last_err
 
@@ -333,7 +338,6 @@ def moodle_login(s, acc_id, user, pw):
         for _ in range(3):
             if lr.status_code not in REDIRECT_CODES: break
             loc1 = urljoin(lu, lr.headers.get("Location") or "")
-            log(f"ℹ️ [{su}] Login 1/2 redirect {lr.status_code} -> {loc1[:45]}")
             if not loc1: break
             lr = q_get(s, loc1, acc_id, to=28, allow_redirects=False, tag=su, retries=2)
             if "my/courses.php" in loc1 and lr.status_code == 200:
@@ -341,8 +345,7 @@ def moodle_login(s, acc_id, user, pw):
         lsp = make_soup(lr.text or "")
         tk_el = lsp.find("input", {"name": "logintoken"})
         token = ((tk_el.get("value") if tk_el else "") or "")
-        title_txt = (lsp.title.string.strip()[:35] if (lsp.title and lsp.title.string) else "")
-        log(f"🔑 [{su}] Login 1/2 OK (HTTP {lr.status_code}, {int(time.time()-t0)}s, tok={'yes' if token else 'no'}{f', {title_txt}' if not token and title_txt else ''})")
+        log(f"🔑 [{su}] Login 1/2 OK (HTTP {lr.status_code}, {int(time.time()-t0)}s, tok={'yes' if token else 'no'})")
         if not token and lr.status_code >= 400:
             return False, "", f"Login ገጽ አልተከፈተም (HTTP {lr.status_code})"
         upd_acc(acc_id, step="Login 2/2...")
@@ -372,7 +375,7 @@ def moodle_login(s, acc_id, user, pw):
                 return False, "", "Email ወይም Password ተሳስቷል!"
             return True, dr.text, ""
         except Exception as de:
-            log(f"⚠️ [{su}] My Courses ዘገየ ({_short_err(de)}) — ቀጥታ 3ቱን ኮርሶች ገባ!")
+            log(f"⚠️ [{su}] My Courses ዘገየ ({_short_err(de)}) — ቀጥታ ኮርስ ገባ!")
             return True, "", ""
 
     low = (pr.text or "").lower()
@@ -615,8 +618,7 @@ def _drain_keepalive(r):
     ctype = (r.headers.get("Content-Type") or "").lower()
     cl_raw = r.headers.get("Content-Length")
     cl = int(cl_raw) if (cl_raw and cl_raw.isdigit()) else 0
-    if "text/html" in ctype or "text/plain" in ctype or "json" in ctype or (0 < cl <= 262144):
-        _ = r.content
+    if "text/html" in ctype or "text/plain" in ctype or "json" in ctype or (0 < cl <= 262144): _ = r.content
     else:
         for _ch in r.iter_content(chunk_size=2048): break
 
@@ -641,8 +643,7 @@ def view_note_fast(s, url, acc_id, quiz_active=None):
             if not is_acc_alive(acc_id): return False
         try:
             if "/mod/book/" in url:
-                with note_sem:
-                    r = _hard_req(lambda: s.get(url, timeout=(12, 26), verify=False, allow_redirects=True), 34)
+                with note_sem: r = _hard_req(lambda: s.get(url, timeout=(12, 26), verify=False, allow_redirects=True), 34)
                 if "login/index.php" in r.url and "testsession=" not in r.url: return False
                 if r.status_code >= 400: continue
                 vis = {r.url}
@@ -654,8 +655,7 @@ def view_note_fast(s, url, acc_id, quiz_active=None):
                     nu = urljoin(r.url, nxt["href"])
                     if nu in vis: break
                     vis.add(nu)
-                    with note_sem:
-                        r = _hard_req(lambda: s.get(nu, timeout=(12, 26), verify=False, allow_redirects=True), 34)
+                    with note_sem: r = _hard_req(lambda: s.get(nu, timeout=(12, 26), verify=False, allow_redirects=True), 34)
                 return True
             with note_sem:
                 if _hard_req(lambda: _fetch_one_note(s, url), 34): return True
@@ -736,24 +736,24 @@ def is_done(act):
 def locked_prereqs_of(soup):
     out = []
     def pull(box):
+        bt = box.get_text(" ", strip=True)
+        if not bt or ("not available unless" not in bt.lower() and "restricted" not in bt.lower() and "achieve" not in bt.lower()):
+            return
         sts = box.find_all(["strong", "b"])
         if sts:
+            got = False
             for e in sts:
                 t = e.get_text(" ", strip=True)
-                if len(t) > 3 and not RE_LOCK_PREFIX.match(t): out.append(t)
-            return
+                if len(t) > 3 and not RE_LOCK_PREFIX.match(t):
+                    out.append(t); got = True
+            if got: return
         for it in (box.find_all("li") or [box]):
             for m in RE_PREREQ.finditer(it.get_text(" ", strip=True)):
                 n = RE_PREREQ_TAIL.sub("", m.group(1)).strip()
                 if len(n) > 3: out.append(n)
-    acts = soup.select("li.activity, .activity-item")
-    for a in acts:
-        av = a.select_one(".availabilityinfo, .isrestricted")
-        if not av: continue
-        if a.select_one("a.aalink[href*='/mod/'], .activityname a[href*='/mod/']") and "dimmed" not in " ".join(a.get("class") or []).lower(): continue
-        pull(av)
-    for b in soup.select(".section-availability .availabilityinfo, li.section > .content > .availabilityinfo") + ([] if acts else soup.select(".availabilityinfo, .isrestricted")):
-        if "not available unless" in b.get_text(" ", strip=True).lower(): pull(b)
+    boxes = soup.select(".availabilityinfo, .isrestricted")
+    for b in boxes:
+        pull(b)
     uniq, seen = [], set()
     for p in out:
         pn = norm_name(p)
